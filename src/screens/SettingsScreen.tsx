@@ -45,6 +45,7 @@ interface SettingsScreenProps {
   supabaseRealtimeConnected: boolean;
   onChangeFamilyCode: (nextCode: string) => Promise<string>;
   onManualSupabaseSync: () => Promise<string>;
+  onForcePushToSupabase: () => Promise<string>;
   onBackHome: () => void;
   onChangeCurrentRecorder: (recorder: string) => void;
   onUpdateProfile: (profile: BabyProfile) => void;
@@ -73,6 +74,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   supabaseRealtimeConnected,
   onChangeFamilyCode,
   onManualSupabaseSync,
+  onForcePushToSupabase,
   onBackHome,
   onChangeCurrentRecorder,
   onUpdateProfile,
@@ -164,6 +166,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       showToast(msg);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '云端同步刷新失败，请稍后重试');
+    }
+  };
+
+  const handleSupabaseForcePush = async () => {
+    hapticTap();
+    try {
+      const msg = await onForcePushToSupabase();
+      hapticSuccess();
+      showToast(msg);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '上传本机数据到云端失败，请稍后重试');
     }
   };
 
@@ -317,7 +330,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       );
       setExpectedDueDate(parsed.profile.expectedDueDate || '');
       hapticSuccess();
-      showToast('记忆档案解冻成功，所有星光记录已恢复');
+      showToast(
+        familyCode && supabaseConfigured
+          ? '记忆档案解冻成功，正在自动同步覆盖云端数据'
+          : '记忆档案解冻成功，所有星光记录已恢复'
+      );
     });
     e.target.value = '';
   };
@@ -416,8 +433,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
           </div>
 
-          {/* 实时连接状态 + 手动同步刷新按钮 */}
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#e3d4bc] bg-[#faf3e4]/90 px-3 py-2.5">
+          {/* 实时连接状态 + 双向手动操作按钮 */}
+          <div className="space-y-2.5 rounded-xl border border-[#e3d4bc] bg-[#faf3e4]/90 px-3 py-2.5">
             <div className="min-w-0">
               <span
                 className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${supabaseStatusBadge.tone}`}
@@ -429,7 +446,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 {formattedSupabaseSyncTime
                   ? `最近同步：${formattedSupabaseSyncTime}`
                   : familyCode
-                  ? '已监听家人变更，也可手动点击刷新'
+                  ? '已监听家人变更，也可手动点击拉取或上传'
                   : '在下方输入暗号后即可开启跨手机同步'}
               </div>
               {!supabaseConfigured && (
@@ -439,15 +456,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 </div>
               )}
             </div>
-            <button
-              type="button"
-              disabled={isSyncingSupabase || savingFamilyCode}
-              onClick={handleSupabaseRefresh}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-b from-[#ffe25e] via-[#facc34] to-[#f1a819] px-3 py-2 text-xs font-bold text-[#241b09] shadow-xs transition-transform active:scale-95 disabled:opacity-55"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isSyncingSupabase ? 'animate-spin' : ''}`} />
-              <span>{isSyncingSupabase ? '同步中…' : '同步刷新'}</span>
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isSyncingSupabase || savingFamilyCode}
+                onClick={handleSupabaseRefresh}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-b from-[#ffe25e] via-[#facc34] to-[#f1a819] px-2.5 py-2 text-xs font-bold text-[#241b09] shadow-xs transition-transform active:scale-95 disabled:opacity-55"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isSyncingSupabase ? 'animate-spin' : ''}`} />
+                <span>{isSyncingSupabase ? '同步中…' : '从云端刷新'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isSyncingSupabase || savingFamilyCode}
+                onClick={handleSupabaseForcePush}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-[#d6c2a2] bg-white px-2.5 py-2 text-xs font-bold text-[#1e2c4a] shadow-2xs transition-transform hover:bg-[#f7efe0] active:scale-95 disabled:opacity-55"
+              >
+                <Upload className="h-3.5 w-3.5 text-amber-700" />
+                <span>上传本机覆盖云端</span>
+              </button>
+            </div>
           </div>
 
           {/* 修改 / 切换家庭暗号 */}

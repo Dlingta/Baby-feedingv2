@@ -301,6 +301,8 @@ export default function App() {
   const suppressNextSupabasePushRef = useRef(false);
   const initialPullDoneForCodeRef = useRef<string | null>(null);
   const lastPushedUpdatedAtRef = useRef<string | null>(null);
+  const syncEpochRef = useRef(0);
+  const hasPendingLocalPushRef = useRef(false);
   const supabaseToastTimerRef = useRef<number | null>(null);
 
   const showSupabaseToast = (msg: string) => {
@@ -463,13 +465,31 @@ export default function App() {
 
     let cancelled = false;
 
+    const isRemoteOlderThanLastPush = (remoteUpdatedAt: string | null): boolean => {
+      if (!remoteUpdatedAt || !lastPushedUpdatedAtRef.current) return false;
+      if (remoteUpdatedAt === lastPushedUpdatedAtRef.current) return true;
+      const remoteMs = Date.parse(remoteUpdatedAt);
+      const localMs = Date.parse(lastPushedUpdatedAtRef.current);
+      return Number.isFinite(remoteMs) && Number.isFinite(localMs) && remoteMs <= localMs;
+    };
+
     const pullLatest = async (opts: { pushIfEmpty: boolean; showSyncing: boolean }) => {
+      // 若本机有尚未完成上传的新修改/刚恢复的备份，跳过自动拉取避免覆盖
+      if (!opts.pushIfEmpty && hasPendingLocalPushRef.current) {
+        return;
+      }
+      const startEpoch = syncEpochRef.current;
       if (opts.showSyncing) setIsSyncingSupabase(true);
       try {
         const pulled = await pullFamilySync(familyCode);
         if (cancelled) return;
+        // 如果在拉取期间用户进行了导入备份或编辑操作，丢弃此次过期的拉取结果
+        if (syncEpochRef.current !== startEpoch || hasPendingLocalPushRef.current) {
+          initialPullDoneForCodeRef.current = familyCode;
+          return;
+        }
         if (pulled.found && pulled.data) {
-          if (!pulled.updatedAt || pulled.updatedAt !== lastPushedUpdatedAtRef.current) {
+          if (!isRemoteOlderThanLastPush(pulled.updatedAt)) {
             suppressNextSupabasePushRef.current = true;
             setState(hydrateRemoteState(pulled.data));
           }
@@ -480,6 +500,7 @@ export default function App() {
           lastPushedUpdatedAtRef.current = stamp;
           await pushFamilySync(familyCode, stateRef.current, stamp);
           if (cancelled) return;
+          hasPendingLocalPushRef.current = false;
           setSupabaseLastSyncedAt(stamp);
           initialPullDoneForCodeRef.current = familyCode;
         } else {
@@ -501,7 +522,7 @@ export default function App() {
     const unsubscribeRealtime = subscribeFamilySync(familyCode, {
       onRemoteData: ({ data, updatedAt }) => {
         if (cancelled) return;
-        if (updatedAt && updatedAt === lastPushedUpdatedAtRef.current) {
+        if (hasPendingLocalPushRef.current || isRemoteOlderThanLastPush(updatedAt)) {
           return;
         }
         suppressNextSupabasePushRef.current = true;
@@ -537,15 +558,20 @@ export default function App() {
       return;
     }
 
+    syncEpochRef.current += 1;
+    hasPendingLocalPushRef.current = true;
+
     const timer = window.setTimeout(() => {
       const stamp = new Date().toISOString();
       lastPushedUpdatedAtRef.current = stamp;
       void pushFamilySync(familyCode, stateRef.current, stamp)
         .then((res) => {
+          hasPendingLocalPushRef.current = false;
           setSupabaseLastSyncedAt(res.updatedAt);
         })
-        .catch(() => {
-          // 推送失败保留本机 localStorage，待下次修改或手动同步重试
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : '自动同步到云端失败';
+          showSupabaseToast(`云端保存失败：${msg}`);
         });
     }, 450);
 
@@ -965,11 +991,56 @@ export default function App() {
     setState((prev) => ({ ...prev, profile, syncMeta: stampMeta(prev) }));
   };
 
-  const handleMergeIncomingState = (incomingState: PlanetAppState) => {
-    const normalized = normalizeStateAssetPaths(incomingState);
-    const merged = mergePlanetStates(stateRef.current, normalized);
+  const pushStateImmediatelyToSupabase = async (
+    nextState: PlanetAppState,
+    successToast: string
+  ) => {
+    if (!familyCode || !supabaseConfigured) return;
+    syncEpochRef.current += 1;
+    hasPendingLocalPushRef.current = true;
+    setIsSyncingSupabase(true);
+    try {
+      const stamp = new Date().toISOString();
+      lastPushedUpdatedAtRef.current = stamp;
+      await pushFamilySync(familyCode, nextState, stamp);
+      initialPullDoneForCodeRef.current = familyCode;
+      hasPendingLocalPushRef.current = false;
+      setSupabaseLastSyncedAt(stamp);
+      showSupabaseToast(successToast);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '同步到云端失败';
+      showSupabaseToast(`本机已更新，但上传云端失败：${msg}`);
+    } finally {
+      setIsSyncingSupabase(false);
+    }
+  };
+
+  const handleImportState = (incomingState: PlanetAppState) => {
+    const hydrated = hydrateRemoteState({
+      ...incomingState,
+      syncMeta: stampMeta(incomingState),
+    });
+    syncEpochRef.current += 1;
+    suppressNextSupabasePushRef.current = true;
+    stateRef.current = hydrated;
     setHomeForceEmpty(false);
-    setState(merged.state);
+    setState(hydrated);
+    void pushStateImmediatelyToSupabase(hydrated, '已解冻备份并同步上传至云端');
+  };
+
+  const handleMergeIncomingState = (incomingState: PlanetAppState) => {
+    const normalized = hydrateRemoteState(incomingState);
+    const merged = mergePlanetStates(stateRef.current, normalized);
+    const stampedState: PlanetAppState = {
+      ...merged.state,
+      syncMeta: stampMeta(merged.state),
+    };
+    syncEpochRef.current += 1;
+    suppressNextSupabasePushRef.current = true;
+    stateRef.current = stampedState;
+    setHomeForceEmpty(false);
+    setState(stampedState);
+    void pushStateImmediatelyToSupabase(stampedState, '已合并记录并同步上传至云端');
     return {
       addedFeedings: merged.addedFeedings,
       addedDiaries: merged.addedDiaries,
@@ -1088,7 +1159,7 @@ export default function App() {
     }
   };
 
-  // 手动点击「同步刷新」：立刻拉取最新云端数据覆盖本地（若云端为空则上传本机数据）
+  // 手动点击「同步刷新」：若本机有未上传的新修改先上传，否则拉取最新云端数据覆盖本地
   const handleManualSupabaseSync = async (): Promise<string> => {
     if (!familyCode) {
       setShowFamilyCodeModal(true);
@@ -1103,7 +1174,24 @@ export default function App() {
 
     setIsSyncingSupabase(true);
     try {
+      // 如果本机存在尚未同步到云端的新改动（例如刚恢复的备份），先上传以免被云端旧数据覆盖
+      if (hasPendingLocalPushRef.current) {
+        const stamp = new Date().toISOString();
+        lastPushedUpdatedAtRef.current = stamp;
+        await pushFamilySync(familyCode, stateRef.current, stamp);
+        initialPullDoneForCodeRef.current = familyCode;
+        hasPendingLocalPushRef.current = false;
+        setSupabaseLastSyncedAt(stamp);
+        const msg = `已将本机最新记录上传同步至「${familyCode}」`;
+        showSupabaseToast(msg);
+        return msg;
+      }
+
+      const startEpoch = syncEpochRef.current;
       const pulled = await pullFamilySync(familyCode);
+      if (syncEpochRef.current !== startEpoch) {
+        return '检测到本机刚发生更新，已保留本机最新数据';
+      }
       if (pulled.found && pulled.data) {
         suppressNextSupabasePushRef.current = true;
         initialPullDoneForCodeRef.current = familyCode;
@@ -1118,12 +1206,47 @@ export default function App() {
       lastPushedUpdatedAtRef.current = stamp;
       await pushFamilySync(familyCode, stateRef.current, stamp);
       initialPullDoneForCodeRef.current = familyCode;
+      hasPendingLocalPushRef.current = false;
       setSupabaseLastSyncedAt(stamp);
       const msg = `云端暂无记录，已将当前数据上传至「${familyCode}」`;
       showSupabaseToast(msg);
       return msg;
     } catch (err) {
       const msg = err instanceof Error ? err.message : '同步刷新失败，请检查网络后重试';
+      showSupabaseToast(msg);
+      throw new Error(msg);
+    } finally {
+      setIsSyncingSupabase(false);
+    }
+  };
+
+  // 手动强制将当前手机数据上传覆盖云端（用于解冻本地备份后主动同步给其他手机）
+  const handleForcePushToSupabase = async (): Promise<string> => {
+    if (!familyCode) {
+      setShowFamilyCodeModal(true);
+      return '请先设置家庭暗号后再上传';
+    }
+    if (!supabaseConfigured) {
+      const diag = getSupabaseEnvDiagnostics();
+      const msg = `待配置环境变量（URL是否为空:${diag.isUrlEmpty}，KEY是否为空:${diag.isKeyEmpty}）`;
+      showSupabaseToast(msg);
+      return msg;
+    }
+
+    syncEpochRef.current += 1;
+    setIsSyncingSupabase(true);
+    try {
+      const stamp = new Date().toISOString();
+      lastPushedUpdatedAtRef.current = stamp;
+      await pushFamilySync(familyCode, stateRef.current, stamp);
+      initialPullDoneForCodeRef.current = familyCode;
+      hasPendingLocalPushRef.current = false;
+      setSupabaseLastSyncedAt(stamp);
+      const msg = `已将本机全部记录上传覆盖至云端「${familyCode}」`;
+      showSupabaseToast(msg);
+      return msg;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '上传本机数据失败，请稍后重试';
       showSupabaseToast(msg);
       throw new Error(msg);
     } finally {
@@ -1277,13 +1400,11 @@ export default function App() {
                 supabaseRealtimeConnected={supabaseRealtimeConnected}
                 onChangeFamilyCode={handleChangeFamilyCode}
                 onManualSupabaseSync={handleManualSupabaseSync}
+                onForcePushToSupabase={handleForcePushToSupabase}
                 onBackHome={() => handleNavigateTab('home')}
                 onChangeCurrentRecorder={setCurrentRecorder}
                 onUpdateProfile={handleUpdateProfile}
-                onImportState={(nextState) => {
-                  setHomeForceEmpty(false);
-                  setState(normalizeStateAssetPaths(nextState));
-                }}
+                onImportState={handleImportState}
                 onMergeState={handleMergeIncomingState}
                 onInviteCoPilot={handleInviteCoPilot}
                 onSyncNow={handleSyncNow}
