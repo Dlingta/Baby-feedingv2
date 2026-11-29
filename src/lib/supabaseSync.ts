@@ -9,7 +9,29 @@ const sanitizeEnvValue = (value: unknown): string => {
   return value.trim().replace(/^["']|["']$/g, '').trim();
 };
 
-const supabaseUrl = sanitizeEnvValue(import.meta.env.VITE_SUPABASE_URL);
+const normalizeSupabaseUrl = (raw: string): string => {
+  const cleaned = sanitizeEnvValue(raw);
+  if (!cleaned) return '';
+
+  // 兼容误填 Supabase 控制台地址：https://supabase.com/dashboard/project/<ref>/...
+  const dashboardMatch = cleaned.match(
+    /^https?:\/\/(?:app\.)?supabase\.com\/dashboard\/project\/([a-z0-9]+)/i
+  );
+  if (dashboardMatch?.[1]) {
+    return `https://${dashboardMatch[1]}.supabase.co`;
+  }
+
+  const withProtocol = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+  try {
+    const parsed = new URL(withProtocol);
+    // 仅保留协议与域名（origin），自动去除误粘贴的 /rest/v1、/project 等多余路径
+    return parsed.origin;
+  } catch {
+    return cleaned.replace(/\/+$/, '');
+  }
+};
+
+const supabaseUrl = normalizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL || '');
 const supabaseAnonKey = sanitizeEnvValue(import.meta.env.VITE_SUPABASE_ANON_KEY);
 
 let cachedClient: SupabaseClient | null = null;
@@ -100,6 +122,24 @@ export const isValidPlanetState = (value: unknown): value is PlanetAppState => {
   );
 };
 
+const formatSupabaseError = (rawMessage: string | undefined, fallback: string): string => {
+  const msg = (rawMessage || '').trim();
+  if (!msg) return fallback;
+  if (/invalid path specified in request url/i.test(msg)) {
+    return 'VITE_SUPABASE_URL 地址格式有误，请填 Supabase 的 Project URL（形如 https://xxx.supabase.co，不要带 /rest/v1 或控制台后缀）';
+  }
+  if (/row-level security/i.test(msg)) {
+    return 'Supabase 表 family_sync 开启了 RLS 权限拦截，请为 family_sync 表放行 anon 读写策略或关闭 RLS';
+  }
+  if (/relation .* does not exist|could not find the table/i.test(msg)) {
+    return '未在 Supabase 数据库中找到 public.family_sync 表，请确认表名与字段已创建';
+  }
+  if (/invalid api key|invalid jwt|apikey/i.test(msg)) {
+    return 'VITE_SUPABASE_ANON_KEY 无效，请核对 Supabase 的 Publishable / anon Key';
+  }
+  return msg;
+};
+
 export const pullFamilySync = async (familyCode: string): Promise<PullFamilySyncResult> => {
   const client = getSupabaseClient();
   const code = normalizeFamilyCode(familyCode);
@@ -114,7 +154,7 @@ export const pullFamilySync = async (familyCode: string): Promise<PullFamilySync
     .maybeSingle<FamilySyncRow>();
 
   if (error) {
-    throw new Error(error.message || '拉取云端数据失败');
+    throw new Error(formatSupabaseError(error.message, '拉取云端数据失败'));
   }
 
   if (!data || !isValidPlanetState(data.data)) {
@@ -151,7 +191,7 @@ export const pushFamilySync = async (
   );
 
   if (error) {
-    throw new Error(error.message || '同步到云端失败');
+    throw new Error(formatSupabaseError(error.message, '同步到云端失败'));
   }
 
   return { updatedAt: stamp };
