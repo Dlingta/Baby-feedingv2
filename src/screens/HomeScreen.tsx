@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, ShieldAlert, Sparkles } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, RefreshCw, ShieldAlert, Sparkles } from 'lucide-react';
 import { ChecklistItem, ModuleTab, PlanetAppState, VaccineDose } from '../types/planet';
 import { calculatePlanetAge, getTodayDateStr } from '../data/initialData';
 import {
@@ -15,20 +15,28 @@ interface HomeScreenProps {
   state: PlanetAppState;
   forceEmptyState?: boolean;
   showSlotTag?: boolean;
+  familyCode?: string;
+  isSyncingCloud?: boolean;
+  realtimeConnected?: boolean;
   onNavigate: (tab: ModuleTab, subMode?: string) => void;
   onToggleChecklist: (id: string) => void;
   onQuickOpenVaccine: (dose: VaccineDose) => void;
   onOpenSettingsDrawer: () => void;
+  onManualSyncRefresh?: () => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   state,
   forceEmptyState = false,
   showSlotTag = false,
+  familyCode = '',
+  isSyncingCloud = false,
+  realtimeConnected = false,
   onNavigate,
   onToggleChecklist,
   onQuickOpenVaccine,
   onOpenSettingsDrawer,
+  onManualSyncRefresh,
 }) => {
   const [recentCheckedId, setRecentCheckedId] = useState<string | null>(null);
   const [todayDate, setTodayDate] = useState<string>(() => getTodayDateStr());
@@ -392,6 +400,28 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
           </AssetSlot>
         </div>
+
+        {/* 云端一键同步刷新按钮（位于顶栏下方右侧开阔星空处） */}
+        {onManualSyncRefresh && (
+          <button
+            type="button"
+            disabled={isSyncingCloud}
+            onClick={onManualSyncRefresh}
+            aria-label={familyCode ? '同步刷新云端数据' : '设置家庭暗号以同步云端'}
+            className="absolute right-3.5 top-[12.2%] z-40 inline-flex items-center gap-1.5 rounded-full border border-amber-200/35 bg-[#12224d]/72 px-2.5 py-1.5 text-[11px] font-semibold text-[#fff7df] backdrop-blur-md shadow-[0_6px_16px_rgba(3,8,24,0.45)] transition-all hover:bg-[#1a3069]/85 active:scale-95 disabled:opacity-70"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 text-amber-300 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+            <span>
+              {isSyncingCloud ? '同步中…' : familyCode ? '同步刷新' : '设家庭暗号'}
+            </span>
+            {familyCode && realtimeConnected && !isSyncingCloud && (
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        )}
 
         {/* Layer 6: 手写标题与登陆天数 (未填写宝宝昵称时显示“未知漫游者的”，填写后显示“{宝宝名字}的”) */}
         <button

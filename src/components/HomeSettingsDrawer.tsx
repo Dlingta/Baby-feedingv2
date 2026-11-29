@@ -5,7 +5,9 @@ import {
   ChevronRight,
   Cloud,
   HeartPulse,
+  KeyRound,
   Milk,
+  RefreshCw,
   Settings,
   Sparkles,
   Sprout,
@@ -21,7 +23,11 @@ interface HomeSettingsDrawerProps {
   state: PlanetAppState;
   currentRecorder: string;
   cloudSyncLabel?: string;
+  familyCode?: string;
+  isSyncingSupabase?: boolean;
   onChangeCurrentRecorder: (recorder: string) => void;
+  onManualSupabaseSync?: () => void;
+  onOpenFamilyCodeModal?: () => void;
   onClose: () => void;
   onNavigate: (tab: ModuleTab) => void;
 }
@@ -31,7 +37,11 @@ export const HomeSettingsDrawer: React.FC<HomeSettingsDrawerProps> = ({
   state,
   currentRecorder,
   cloudSyncLabel,
+  familyCode,
+  isSyncingSupabase = false,
   onChangeCurrentRecorder,
+  onManualSupabaseSync,
+  onOpenFamilyCodeModal,
   onClose,
   onNavigate,
 }) => {
@@ -168,18 +178,18 @@ export const HomeSettingsDrawer: React.FC<HomeSettingsDrawerProps> = ({
             >
               <span className="flex items-center gap-2">
                 <Settings className="h-4 w-4" />
-                <span>宝宝档案与 iCloud 家庭共享</span>
+                <span>宝宝档案与云端同步设置</span>
               </span>
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
 
-          {/* 本机领航员身份快速切换 + iCloud 协作状态 */}
+          {/* 家庭暗号与一键云端同步刷新 */}
           <div className="rounded-[20px] border border-white/12 bg-[#16295c]/65 p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 typo-meta font-medium text-indigo-100">
-                <Users className="h-3.5 w-3.5 text-amber-300" />
-                <span>本机喂养人身份</span>
+                <KeyRound className="h-3.5 w-3.5 text-amber-300" />
+                <span>家庭暗号</span>
               </span>
               {cloudSyncLabel && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-sky-400/15 px-2 py-0.5 text-[10px] text-sky-200">
@@ -187,6 +197,46 @@ export const HomeSettingsDrawer: React.FC<HomeSettingsDrawerProps> = ({
                   <span>{cloudSyncLabel}</span>
                 </span>
               )}
+            </div>
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-[#0e1d44]/75 px-3 py-2 text-xs">
+              <span className="truncate font-semibold text-amber-200">
+                {familyCode || '尚未设置暗号'}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {onOpenFamilyCodeModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenFamilyCodeModal();
+                    }}
+                    className="rounded-lg border border-white/15 bg-white/10 px-2 py-1 text-[11px] font-medium text-indigo-100 hover:bg-white/20 active:scale-95"
+                  >
+                    {familyCode ? '修改' : '设置'}
+                  </button>
+                )}
+                {onManualSupabaseSync && (
+                  <button
+                    type="button"
+                    disabled={isSyncingSupabase}
+                    onClick={() => onManualSupabaseSync()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#fde074] px-2.5 py-1 text-[11px] font-bold text-[#182848] active:scale-95 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${isSyncingSupabase ? 'animate-spin' : ''}`} />
+                    <span>{isSyncingSupabase ? '同步中' : '同步刷新'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 本机领航员身份快速切换 */}
+          <div className="rounded-[20px] border border-white/12 bg-[#16295c]/65 p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 typo-meta font-medium text-indigo-100">
+                <Users className="h-3.5 w-3.5 text-amber-300" />
+                <span>本机喂养人身份</span>
+              </span>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {state.profile.recorders.map((rec) => {

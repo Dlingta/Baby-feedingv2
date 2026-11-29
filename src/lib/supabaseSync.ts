@@ -1,0 +1,182 @@
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { PlanetAppState } from '../types/planet';
+
+export const FAMILY_CODE_STORAGE_KEY = 'planet_family_code_v1';
+const TABLE_NAME = 'family_sync';
+
+const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
+const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+
+let cachedClient: SupabaseClient | null = null;
+
+export const isSupabaseConfigured = (): boolean => Boolean(supabaseUrl && supabaseAnonKey);
+
+export const getSupabaseClient = (): SupabaseClient | null => {
+  if (!isSupabaseConfigured()) return null;
+  if (!cachedClient) {
+    cachedClient = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+      realtime: {
+        params: {
+          eventsPerSecond: 4,
+        },
+      },
+    });
+  }
+  return cachedClient;
+};
+
+export const normalizeFamilyCode = (raw: string): string => raw.trim().slice(0, 40);
+
+export const getStoredFamilyCode = (): string => {
+  try {
+    const saved = localStorage.getItem(FAMILY_CODE_STORAGE_KEY);
+    return saved ? normalizeFamilyCode(saved) : '';
+  } catch {
+    return '';
+  }
+};
+
+export const saveStoredFamilyCode = (code: string): string => {
+  const normalized = normalizeFamilyCode(code);
+  try {
+    if (normalized) {
+      localStorage.setItem(FAMILY_CODE_STORAGE_KEY, normalized);
+    } else {
+      localStorage.removeItem(FAMILY_CODE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return normalized;
+};
+
+interface FamilySyncRow {
+  family_code: string;
+  data: PlanetAppState | null;
+  updated_at: string | null;
+}
+
+export interface PullFamilySyncResult {
+  found: boolean;
+  data: PlanetAppState | null;
+  updatedAt: string | null;
+}
+
+export const isValidPlanetState = (value: unknown): value is PlanetAppState => {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<PlanetAppState>;
+  return Boolean(
+    candidate.profile &&
+      typeof candidate.profile === 'object' &&
+      Array.isArray(candidate.diaries) &&
+      Array.isArray(candidate.feedings) &&
+      Array.isArray(candidate.growths) &&
+      Array.isArray(candidate.vaccines)
+  );
+};
+
+export const pullFamilySync = async (familyCode: string): Promise<PullFamilySyncResult> => {
+  const client = getSupabaseClient();
+  const code = normalizeFamilyCode(familyCode);
+  if (!client || !code) {
+    return { found: false, data: null, updatedAt: null };
+  }
+
+  const { data, error } = await client
+    .from(TABLE_NAME)
+    .select('family_code, data, updated_at')
+    .eq('family_code', code)
+    .maybeSingle<FamilySyncRow>();
+
+  if (error) {
+    throw new Error(error.message || '拉取云端数据失败');
+  }
+
+  if (!data || !isValidPlanetState(data.data)) {
+    return { found: false, data: null, updatedAt: data?.updated_at ?? null };
+  }
+
+  return {
+    found: true,
+    data: data.data,
+    updatedAt: data.updated_at || new Date().toISOString(),
+  };
+};
+
+export const pushFamilySync = async (
+  familyCode: string,
+  state: PlanetAppState,
+  updatedAt?: string
+): Promise<{ updatedAt: string }> => {
+  const client = getSupabaseClient();
+  const code = normalizeFamilyCode(familyCode);
+  const stamp = updatedAt || new Date().toISOString();
+
+  if (!client || !code) {
+    return { updatedAt: stamp };
+  }
+
+  const { error } = await client.from(TABLE_NAME).upsert(
+    {
+      family_code: code,
+      data: state,
+      updated_at: stamp,
+    },
+    { onConflict: 'family_code' }
+  );
+
+  if (error) {
+    throw new Error(error.message || '同步到云端失败');
+  }
+
+  return { updatedAt: stamp };
+};
+
+export const subscribeFamilySync = (
+  familyCode: string,
+  handlers: {
+    onRemoteData: (payload: { data: PlanetAppState; updatedAt: string | null }) => void;
+    onStatusChange?: (connected: boolean) => void;
+  }
+): (() => void) => {
+  const client = getSupabaseClient();
+  const code = normalizeFamilyCode(familyCode);
+  if (!client || !code) {
+    handlers.onStatusChange?.(false);
+    return () => {};
+  }
+
+  const channelName = `family-sync-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const channel = client
+    .channel(channelName)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: TABLE_NAME,
+        filter: `family_code=eq.${code}`,
+      },
+      (payload) => {
+        const nextRow = payload.new as Partial<FamilySyncRow> | undefined;
+        if (nextRow && isValidPlanetState(nextRow.data)) {
+          handlers.onRemoteData({
+            data: nextRow.data,
+            updatedAt: nextRow.updated_at || new Date().toISOString(),
+          });
+        }
+      }
+    )
+    .subscribe((status) => {
+      handlers.onStatusChange?.(status === 'SUBSCRIBED');
+    });
+
+  return () => {
+    handlers.onStatusChange?.(false);
+    void client.removeChannel(channel);
+  };
+};

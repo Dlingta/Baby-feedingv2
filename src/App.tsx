@@ -26,6 +26,7 @@ import { GrowthScreen, GrowthViewMode } from './screens/GrowthScreen';
 import { HealthScreen, HealthViewMode } from './screens/HealthScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { FamilyCodeModal } from './components/FamilyCodeModal';
 import { useViewportSafeArea } from './hooks/useViewportSafeArea';
 import {
   CloudKitAccountStatus,
@@ -36,6 +37,15 @@ import {
   isNativeIOSApp,
 } from './native/iosBridge';
 import { mergePlanetStates } from './utils/stateMerge';
+import {
+  getStoredFamilyCode,
+  isSupabaseConfigured,
+  normalizeFamilyCode,
+  pullFamilySync,
+  pushFamilySync,
+  saveStoredFamilyCode,
+  subscribeFamilySync,
+} from './lib/supabaseSync';
 
 const STORAGE_KEY = 'planet_feeding_prototype_state_v1';
 const DEVICE_RECORDER_KEY = 'planet_device_recorder_v1';
@@ -67,6 +77,33 @@ const normalizeStateAssetPaths = (appState: PlanetAppState): PlanetAppState => (
       }))
     : appState.illnesses,
 });
+
+const sortDiariesDesc = (diaries: DiaryEntry[]): DiaryEntry[] =>
+  [...diaries].sort((a, b) => {
+    const dateCmp = b.date.localeCompare(a.date);
+    if (dateCmp !== 0) return dateCmp;
+    const tsB = b.updatedAt ? Date.parse(b.updatedAt) || 0 : 0;
+    const tsA = a.updatedAt ? Date.parse(a.updatedAt) || 0 : 0;
+    return tsB - tsA || b.id.localeCompare(a.id);
+  });
+
+const hydrateRemoteState = (remote: PlanetAppState): PlanetAppState => {
+  const normalized = normalizeStateAssetPaths(remote);
+  const todayStr = getTodayDateStr();
+  return {
+    ...normalized,
+    checklist: Array.isArray(normalized.checklist) ? normalized.checklist : [],
+    diaries: Array.isArray(normalized.diaries) ? sortDiariesDesc(normalized.diaries) : [],
+    feedings: Array.isArray(normalized.feedings) ? normalized.feedings : [],
+    growths: Array.isArray(normalized.growths) ? normalized.growths : [],
+    vaccines: mergeWithClinicVaccineCatalog(
+      Array.isArray(normalized.vaccines) ? normalized.vaccines : [],
+      todayStr
+    ),
+    illnesses: Array.isArray(normalized.illnesses) ? normalized.illnesses : [],
+    medications: Array.isArray(normalized.medications) ? normalized.medications : [],
+  };
+};
 
 export default function App() {
   useViewportSafeArea();
@@ -248,6 +285,33 @@ export default function App() {
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  // Supabase 多手机云端同步（家庭暗号 + Realtime 监听）
+  const supabaseConfigured = isSupabaseConfigured();
+  const [familyCode, setFamilyCode] = useState<string>(() => getStoredFamilyCode());
+  const [showFamilyCodeModal, setShowFamilyCodeModal] = useState<boolean>(
+    () => !getStoredFamilyCode()
+  );
+  const [isSubmittingFamilyCode, setIsSubmittingFamilyCode] = useState(false);
+  const [familyCodeError, setFamilyCodeError] = useState<string | null>(null);
+  const [isSyncingSupabase, setIsSyncingSupabase] = useState(false);
+  const [supabaseLastSyncedAt, setSupabaseLastSyncedAt] = useState<string | null>(null);
+  const [supabaseRealtimeConnected, setSupabaseRealtimeConnected] = useState(false);
+  const [supabaseToast, setSupabaseToast] = useState<string | null>(null);
+  const suppressNextSupabasePushRef = useRef(false);
+  const initialPullDoneForCodeRef = useRef<string | null>(null);
+  const lastPushedUpdatedAtRef = useRef<string | null>(null);
+  const supabaseToastTimerRef = useRef<number | null>(null);
+
+  const showSupabaseToast = (msg: string) => {
+    setSupabaseToast(msg);
+    if (supabaseToastTimerRef.current) {
+      window.clearTimeout(supabaseToastTimerRef.current);
+    }
+    supabaseToastTimerRef.current = window.setTimeout(() => {
+      setSupabaseToast((cur) => (cur === msg ? null : cur));
+    }, 3200);
+  };
+
   useEffect(() => {
     try {
       localStorage.setItem(DEVICE_RECORDER_KEY, currentRecorder);
@@ -388,6 +452,104 @@ export default function App() {
 
     return () => window.clearTimeout(timer);
   }, [state, currentRecorder]);
+
+  // Supabase：页面打开 / 切换暗号时拉取最新云端数据，并开启 Realtime 实时监听 + 切回前台自动刷新
+  useEffect(() => {
+    if (!familyCode || !supabaseConfigured) {
+      setSupabaseRealtimeConnected(false);
+      return;
+    }
+
+    let cancelled = false;
+
+    const pullLatest = async (opts: { pushIfEmpty: boolean; showSyncing: boolean }) => {
+      if (opts.showSyncing) setIsSyncingSupabase(true);
+      try {
+        const pulled = await pullFamilySync(familyCode);
+        if (cancelled) return;
+        if (pulled.found && pulled.data) {
+          if (!pulled.updatedAt || pulled.updatedAt !== lastPushedUpdatedAtRef.current) {
+            suppressNextSupabasePushRef.current = true;
+            setState(hydrateRemoteState(pulled.data));
+          }
+          setSupabaseLastSyncedAt(pulled.updatedAt || new Date().toISOString());
+          initialPullDoneForCodeRef.current = familyCode;
+        } else if (opts.pushIfEmpty) {
+          const stamp = new Date().toISOString();
+          lastPushedUpdatedAtRef.current = stamp;
+          await pushFamilySync(familyCode, stateRef.current, stamp);
+          if (cancelled) return;
+          setSupabaseLastSyncedAt(stamp);
+          initialPullDoneForCodeRef.current = familyCode;
+        } else {
+          initialPullDoneForCodeRef.current = familyCode;
+        }
+      } catch {
+        // 离线或短暂网络抖动时保留本机缓存，不中断页面使用
+      } finally {
+        if (!cancelled && opts.showSyncing) {
+          setIsSyncingSupabase(false);
+        }
+      }
+    };
+
+    if (initialPullDoneForCodeRef.current !== familyCode) {
+      void pullLatest({ pushIfEmpty: true, showSyncing: true });
+    }
+
+    const unsubscribeRealtime = subscribeFamilySync(familyCode, {
+      onRemoteData: ({ data, updatedAt }) => {
+        if (cancelled) return;
+        if (updatedAt && updatedAt === lastPushedUpdatedAtRef.current) {
+          return;
+        }
+        suppressNextSupabasePushRef.current = true;
+        setState(hydrateRemoteState(data));
+        setSupabaseLastSyncedAt(updatedAt || new Date().toISOString());
+        showSupabaseToast('已实时同步家人的最新记录');
+      },
+      onStatusChange: (connected) => {
+        if (!cancelled) setSupabaseRealtimeConnected(connected);
+      },
+    });
+
+    const handleVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void pullLatest({ pushIfEmpty: false, showSyncing: false });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisible);
+
+    return () => {
+      cancelled = true;
+      unsubscribeRealtime();
+      document.removeEventListener('visibilitychange', handleVisible);
+    };
+  }, [familyCode, supabaseConfigured]);
+
+  // Supabase：每次新增、修改或删除记录时，防抖自动 upsert 完整数据回 family_sync 表
+  useEffect(() => {
+    if (!familyCode || !supabaseConfigured) return;
+    if (initialPullDoneForCodeRef.current !== familyCode) return;
+    if (suppressNextSupabasePushRef.current) {
+      suppressNextSupabasePushRef.current = false;
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const stamp = new Date().toISOString();
+      lastPushedUpdatedAtRef.current = stamp;
+      void pushFamilySync(familyCode, stateRef.current, stamp)
+        .then((res) => {
+          setSupabaseLastSyncedAt(res.updatedAt);
+        })
+        .catch(() => {
+          // 推送失败保留本机 localStorage，待下次修改或手动同步重试
+        });
+    }, 450);
+
+    return () => window.clearTimeout(timer);
+  }, [state, familyCode, supabaseConfigured]);
 
   // 计算当前处于 15 个设计视图中的哪一个编号
   const getCurrentScreenCode = (): ScreenCode => {
@@ -870,6 +1032,102 @@ export default function App() {
     }
   };
 
+  // 设置或修改家庭暗号：立即从 Supabase 拉取覆盖（若云端尚无此暗号，则将当前本机记录初始化上传）
+  const handleChangeFamilyCode = async (rawCode: string): Promise<string> => {
+    const code = normalizeFamilyCode(rawCode);
+    if (!code) {
+      throw new Error('请输入有效的家庭暗号');
+    }
+
+    setIsSubmittingFamilyCode(true);
+    setFamilyCodeError(null);
+    setIsSyncingSupabase(true);
+    try {
+      if (!supabaseConfigured) {
+        saveStoredFamilyCode(code);
+        setFamilyCode(code);
+        setShowFamilyCodeModal(false);
+        const msg = `已保存家庭暗号「${code}」，配置 Supabase 环境变量后将自动同步`;
+        showSupabaseToast(msg);
+        return msg;
+      }
+
+      const pulled = await pullFamilySync(code);
+      saveStoredFamilyCode(code);
+      if (pulled.found && pulled.data) {
+        suppressNextSupabasePushRef.current = true;
+        initialPullDoneForCodeRef.current = code;
+        setState(hydrateRemoteState(pulled.data));
+        setSupabaseLastSyncedAt(pulled.updatedAt || new Date().toISOString());
+        setFamilyCode(code);
+        setShowFamilyCodeModal(false);
+        const msg = `已连接家庭暗号「${code}」，并拉取云端最新记录`;
+        showSupabaseToast(msg);
+        return msg;
+      }
+
+      const stamp = new Date().toISOString();
+      lastPushedUpdatedAtRef.current = stamp;
+      await pushFamilySync(code, stateRef.current, stamp);
+      initialPullDoneForCodeRef.current = code;
+      setSupabaseLastSyncedAt(stamp);
+      setFamilyCode(code);
+      setShowFamilyCodeModal(false);
+      const msg = `已创建家庭云空间「${code}」，当前记录已上传同步`;
+      showSupabaseToast(msg);
+      return msg;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : '连接云端失败，请检查网络或配置';
+      setFamilyCodeError(errMsg);
+      throw new Error(errMsg);
+    } finally {
+      setIsSubmittingFamilyCode(false);
+      setIsSyncingSupabase(false);
+    }
+  };
+
+  // 手动点击「同步刷新」：立刻拉取最新云端数据覆盖本地（若云端为空则上传本机数据）
+  const handleManualSupabaseSync = async (): Promise<string> => {
+    if (!familyCode) {
+      setShowFamilyCodeModal(true);
+      return '请先输入家庭暗号开启云端同步';
+    }
+    if (!supabaseConfigured) {
+      const msg = '尚未配置 Supabase 环境变量，请在部署环境中设置 VITE_SUPABASE_URL 与 VITE_SUPABASE_ANON_KEY';
+      showSupabaseToast('待配置 Supabase 环境变量');
+      return msg;
+    }
+
+    setIsSyncingSupabase(true);
+    try {
+      const pulled = await pullFamilySync(familyCode);
+      if (pulled.found && pulled.data) {
+        suppressNextSupabasePushRef.current = true;
+        initialPullDoneForCodeRef.current = familyCode;
+        setState(hydrateRemoteState(pulled.data));
+        setSupabaseLastSyncedAt(pulled.updatedAt || new Date().toISOString());
+        const msg = `已从云端刷新「${familyCode}」的最新数据`;
+        showSupabaseToast(msg);
+        return msg;
+      }
+
+      const stamp = new Date().toISOString();
+      lastPushedUpdatedAtRef.current = stamp;
+      await pushFamilySync(familyCode, stateRef.current, stamp);
+      initialPullDoneForCodeRef.current = familyCode;
+      setSupabaseLastSyncedAt(stamp);
+      const msg = `云端暂无记录，已将当前数据上传至「${familyCode}」`;
+      showSupabaseToast(msg);
+      return msg;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '同步刷新失败，请检查网络后重试';
+      showSupabaseToast(msg);
+      throw new Error(msg);
+    } finally {
+      setIsSyncingSupabase(false);
+    }
+  };
+
   const handleQuickOpenVaccine = (dose: VaccineDose) => {
     setActiveSheetDoseId(dose.id);
     setActiveTab('health');
@@ -908,6 +1166,17 @@ export default function App() {
           className={`relative flex h-full w-full min-w-0 max-w-[480px] flex-col overflow-hidden cosmic-canvas transition-[width,height] duration-200 ${PREVIEW_FRAME_CLASS[previewWidth]} lg:max-w-none lg:max-h-[calc(100dvh-2.5rem)] lg:rounded-[40px] lg:border-[6px] lg:border-[#1c2c58] lg:shadow-[0_28px_80px_rgba(0,0,0,0.75)]`}
         >
           <OfflineIndicator />
+          {supabaseToast && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none absolute inset-x-4 top-[max(calc(var(--header-top-pad,14px)+4px),14px)] z-[65] flex justify-center"
+            >
+              <div className="rounded-full border border-amber-200/45 bg-[#122452]/92 px-3.5 py-1.5 text-xs font-semibold text-[#fff7df] shadow-[0_10px_24px_rgba(3,8,24,0.55)] backdrop-blur-md">
+                {supabaseToast}
+              </div>
+            </div>
+          )}
           {/* 垂直滚动内容区（严禁横向溢出） */}
           <div
             ref={scrollViewportRef}
@@ -918,10 +1187,17 @@ export default function App() {
                 state={state}
                 forceEmptyState={homeForceEmpty}
                 showSlotTag={showSlotTag}
+                familyCode={familyCode}
+                isSyncingCloud={isSyncingSupabase}
+                realtimeConnected={supabaseRealtimeConnected}
                 onNavigate={handleNavigateTab}
                 onToggleChecklist={handleToggleChecklist}
                 onQuickOpenVaccine={handleQuickOpenVaccine}
                 onOpenSettingsDrawer={() => setIsSettingsDrawerOpen(true)}
+                onManualSyncRefresh={() => {
+                  hapticTap();
+                  void handleManualSupabaseSync().catch(() => {});
+                }}
               />
             )}
 
@@ -991,6 +1267,13 @@ export default function App() {
                 coPilots={coPilots}
                 isSyncingCloud={isSyncingCloud}
                 lastSyncedAt={lastSyncedAt}
+                familyCode={familyCode}
+                supabaseConfigured={supabaseConfigured}
+                isSyncingSupabase={isSyncingSupabase}
+                supabaseLastSyncedAt={supabaseLastSyncedAt}
+                supabaseRealtimeConnected={supabaseRealtimeConnected}
+                onChangeFamilyCode={handleChangeFamilyCode}
+                onManualSupabaseSync={handleManualSupabaseSync}
                 onBackHome={() => handleNavigateTab('home')}
                 onChangeCurrentRecorder={setCurrentRecorder}
                 onUpdateProfile={handleUpdateProfile}
@@ -1026,16 +1309,46 @@ export default function App() {
             open={isSettingsDrawerOpen && activeTab === 'home'}
             state={state}
             currentRecorder={currentRecorder}
+            familyCode={familyCode}
+            isSyncingSupabase={isSyncingSupabase}
             cloudSyncLabel={
-              isNativeIOSApp()
-                ? cloudStatus.available
-                  ? 'iCloud 已就绪'
-                  : '待登录 iCloud'
-                : 'iOS 原生同步就绪'
+              familyCode
+                ? supabaseConfigured
+                  ? supabaseRealtimeConnected
+                    ? '实时同步中'
+                    : '云端已连接'
+                  : '待配置云端'
+                : '未设家庭暗号'
             }
             onChangeCurrentRecorder={setCurrentRecorder}
+            onManualSupabaseSync={() => {
+              hapticTap();
+              void handleManualSupabaseSync().catch(() => {});
+            }}
+            onOpenFamilyCodeModal={() => {
+              setFamilyCodeError(null);
+              setShowFamilyCodeModal(true);
+            }}
             onClose={() => setIsSettingsDrawerOpen(false)}
             onNavigate={handleNavigateTab}
+          />
+
+          {/* 首次打开或未设置家庭暗号时的极简云同步弹窗 */}
+          <FamilyCodeModal
+            open={showFamilyCodeModal}
+            initialCode={familyCode}
+            supabaseConfigured={supabaseConfigured}
+            isSubmitting={isSubmittingFamilyCode}
+            errorText={familyCodeError}
+            allowSkip
+            onConfirm={async (code) => {
+              try {
+                await handleChangeFamilyCode(code);
+              } catch {
+                // error message is shown inline via familyCodeError
+              }
+            }}
+            onSkip={() => setShowFamilyCodeModal(false)}
           />
         </div>
       </main>

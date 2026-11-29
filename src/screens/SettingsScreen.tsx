@@ -4,6 +4,8 @@ import {
   Cloud,
   Download,
   GitMerge,
+  KeyRound,
+  Radio,
   RefreshCw,
   Share2,
   Sparkles,
@@ -35,6 +37,13 @@ interface SettingsScreenProps {
   coPilots: CoPilotParticipant[];
   isSyncingCloud: boolean;
   lastSyncedAt: string | null;
+  familyCode: string;
+  supabaseConfigured: boolean;
+  isSyncingSupabase: boolean;
+  supabaseLastSyncedAt: string | null;
+  supabaseRealtimeConnected: boolean;
+  onChangeFamilyCode: (nextCode: string) => Promise<string>;
+  onManualSupabaseSync: () => Promise<string>;
   onBackHome: () => void;
   onChangeCurrentRecorder: (recorder: string) => void;
   onUpdateProfile: (profile: BabyProfile) => void;
@@ -56,6 +65,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   coPilots,
   isSyncingCloud,
   lastSyncedAt,
+  familyCode,
+  supabaseConfigured,
+  isSyncingSupabase,
+  supabaseLastSyncedAt,
+  supabaseRealtimeConnected,
+  onChangeFamilyCode,
+  onManualSupabaseSync,
   onBackHome,
   onChangeCurrentRecorder,
   onUpdateProfile,
@@ -74,6 +90,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   );
   const [expectedDueDate, setExpectedDueDate] = useState(state.profile.expectedDueDate || '');
   const [newRecorder, setNewRecorder] = useState('');
+  const [familyCodeDraft, setFamilyCodeDraft] = useState(familyCode);
+  const [savingFamilyCode, setSavingFamilyCode] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [inviting, setInviting] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -104,9 +122,48 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     state.profile.expectedDueDate,
   ]);
 
+  useEffect(() => {
+    setFamilyCodeDraft(familyCode);
+  }, [familyCode]);
+
   const showToast = (msg: string) => {
     setFeedback(msg);
     setTimeout(() => setFeedback((cur) => (cur === msg ? null : cur)), 3800);
+  };
+
+  const handleSaveFamilyCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = familyCodeDraft.trim();
+    if (!trimmed) {
+      showToast('请输入有效的家庭暗号');
+      return;
+    }
+    if (trimmed.length < 2) {
+      showToast('家庭暗号请至少输入 2 个字符');
+      return;
+    }
+    hapticTap();
+    setSavingFamilyCode(true);
+    try {
+      const msg = await onChangeFamilyCode(trimmed);
+      hapticSuccess();
+      showToast(msg);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '切换家庭暗号失败，请检查网络后重试');
+    } finally {
+      setSavingFamilyCode(false);
+    }
+  };
+
+  const handleSupabaseRefresh = async () => {
+    hapticTap();
+    try {
+      const msg = await onManualSupabaseSync();
+      hapticSuccess();
+      showToast(msg);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '云端同步刷新失败，请稍后重试');
+    }
   };
 
   const handleSaveBasic = (e: React.FormEvent) => {
@@ -290,12 +347,45 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       })
     : null;
 
+  const formattedSupabaseSyncTime = supabaseLastSyncedAt
+    ? new Date(supabaseLastSyncedAt).toLocaleTimeString('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : null;
+
+  const supabaseStatusBadge = (() => {
+    if (!supabaseConfigured) {
+      return {
+        label: '待配置 Supabase 环境变量',
+        tone: 'bg-amber-100 text-amber-800 border-amber-200',
+      };
+    }
+    if (!familyCode) {
+      return {
+        label: '尚未设置家庭暗号',
+        tone: 'bg-amber-100 text-amber-800 border-amber-200',
+      };
+    }
+    if (supabaseRealtimeConnected) {
+      return {
+        label: '云端实时同步中',
+        tone: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+      };
+    }
+    return {
+      label: '家庭云空间已连接',
+      tone: 'bg-sky-100 text-sky-900 border-sky-200',
+    };
+  })();
+
   return (
     <div className="flex min-h-full w-full min-w-0 max-w-full flex-col overflow-x-clip pb-6">
       {/* 统一手绘星空顶栏 */}
       <CosmicModuleHeader
         title="星际档案"
-        subtitle="共同喂养与设置"
+        subtitle="云端同步与设置"
         onBack={onBackHome}
         backLabel="返回星球首页"
         sticky
@@ -309,7 +399,83 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </div>
         )}
 
-        {/* 0. 家庭共同喂养 · Apple iCloud 私人共享领航员 */}
+        {/* 0A. 多台手机云端同步（Supabase + 家庭暗号） */}
+        <section className="paper-card p-4 space-y-3.5" aria-label="家庭云端同步">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-1.5 typo-section-title text-[#1e2c4a]">
+                <KeyRound className="h-4.5 w-4.5 text-amber-600" />
+                <span>多手机云端同步（家庭暗号）</span>
+              </h2>
+              <p className="mt-0.5 typo-meta text-[#6e6052]">
+                两台手机输入同一个家庭暗号，新增、修改或删除记录都会自动同步到云端
+              </p>
+            </div>
+          </div>
+
+          {/* 实时连接状态 + 手动同步刷新按钮 */}
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#e3d4bc] bg-[#faf3e4]/90 px-3 py-2.5">
+            <div className="min-w-0">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${supabaseStatusBadge.tone}`}
+              >
+                <Radio className="h-3 w-3" />
+                <span>{supabaseStatusBadge.label}</span>
+              </span>
+              <div className="mt-1 text-[11px] text-[#7c6e5f]">
+                {formattedSupabaseSyncTime
+                  ? `最近同步：${formattedSupabaseSyncTime}`
+                  : familyCode
+                  ? '已监听家人变更，也可手动点击刷新'
+                  : '在下方输入暗号后即可开启跨手机同步'}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isSyncingSupabase || savingFamilyCode}
+              onClick={handleSupabaseRefresh}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-b from-[#ffe25e] via-[#facc34] to-[#f1a819] px-3 py-2 text-xs font-bold text-[#241b09] shadow-xs transition-transform active:scale-95 disabled:opacity-55"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isSyncingSupabase ? 'animate-spin' : ''}`} />
+              <span>{isSyncingSupabase ? '同步中…' : '同步刷新'}</span>
+            </button>
+          </div>
+
+          {/* 修改 / 切换家庭暗号 */}
+          <form onSubmit={handleSaveFamilyCode} className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#6e6052]">当前家庭暗号</span>
+              {familyCode && (
+                <span className="rounded-full bg-[#efe3cb] px-2.5 py-0.5 text-[11px] font-bold text-[#1e2c4a]">
+                  {familyCode}
+                </span>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={familyCodeDraft}
+                onChange={(e) => setFamilyCodeDraft(e.target.value)}
+                placeholder="输入自定义暗号（如：小团子2026）"
+                maxLength={40}
+                disabled={savingFamilyCode}
+                className="min-w-0 flex-1 rounded-xl border border-[#dccbb0] bg-white px-3 py-2 text-sm font-semibold text-[#1e2c4a] outline-none focus:border-[#d6a335]"
+              />
+              <button
+                type="submit"
+                disabled={savingFamilyCode || !familyCodeDraft.trim()}
+                className="flex min-h-[42px] shrink-0 items-center justify-center rounded-xl bg-[#1b336b] px-3.5 text-xs font-bold text-amber-100 shadow-xs active:scale-95 disabled:opacity-50"
+              >
+                {savingFamilyCode ? '切换中…' : familyCode ? '修改暗号' : '保存暗号'}
+              </button>
+            </div>
+            <p className="text-[11px] leading-relaxed text-[#7c6e5f]">
+              切换为已有暗号会自动拉取云端最新记录覆盖本机；输入全新暗号会自动将本机记录上传为初始云端数据。
+            </p>
+          </form>
+        </section>
+
+        {/* 0B. 家庭共同喂养 · 本机身份与 Apple iCloud */}
         <section className="paper-card p-4 space-y-3.5" aria-label="家庭共同喂养与 iCloud 共享">
           <div className="flex items-start justify-between gap-2">
             <div>
