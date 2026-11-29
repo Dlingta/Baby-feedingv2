@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   Check,
   ChevronDown,
@@ -8,14 +9,19 @@ import {
   Info,
   Lock,
   Pencil,
+  Pill,
   Plus,
   RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
 import {
   DiseasePresetTag,
   IllnessRecord,
+  MedicationReaction,
+  MedicationRecord,
   PlanetAppState,
   VaccineBrandOrigin,
   VaccineChoiceOption,
@@ -31,7 +37,13 @@ import {
   HandDrawnCalendarIcon,
 } from '../components/CosmicModuleHeader';
 
-export type HealthViewMode = 'vaccine' | 'vaccine_sheet' | 'illness' | 'illness_form';
+export type HealthViewMode =
+  | 'vaccine'
+  | 'vaccine_sheet'
+  | 'illness'
+  | 'illness_form'
+  | 'medication'
+  | 'medication_form';
 
 interface HealthScreenProps {
   state: PlanetAppState;
@@ -58,10 +70,48 @@ interface HealthScreenProps {
   onAddIllness: (record: IllnessRecord) => void;
   onToggleIllnessHandled: (id: string) => void;
   onDeleteIllness: (id: string) => void;
+  onSaveMedication: (record: MedicationRecord) => void;
+  onDeleteMedication: (id: string) => void;
 }
 
 const BRAND_OPTIONS: VaccineBrandOrigin[] = ['国产', '进口', '其他'];
 const FUNDING_OPTIONS: VaccineFundingType[] = ['免费', '自费'];
+
+const MED_CATEGORIES = [
+  '退烧止痛',
+  '抗生素',
+  '抗过敏',
+  '感冒止咳',
+  '肠胃消化',
+  '外用涂抹',
+  '营养补充',
+  '其他',
+];
+
+const COMMON_BABY_DRUGS: Array<{ name: string; category: string }> = [
+  { name: '布洛芬混悬液（美林）', category: '退烧止痛' },
+  { name: '对乙酰氨基酚（泰诺林）', category: '退烧止痛' },
+  { name: '阿莫西林', category: '抗生素' },
+  { name: '头孢克洛', category: '抗生素' },
+  { name: '阿奇霉素', category: '抗生素' },
+  { name: '西替利嗪滴剂', category: '抗过敏' },
+  { name: '生理海盐水', category: '感冒止咳' },
+  { name: '蒙脱石散', category: '肠胃消化' },
+  { name: '炉甘石洗剂', category: '外用涂抹' },
+  { name: '地奈德乳膏', category: '外用涂抹' },
+];
+
+const ALLERGY_SYMPTOM_PRESETS = [
+  '皮疹/红斑',
+  '荨麻疹/风团',
+  '眼睑/嘴唇肿',
+  '呕吐/腹泻',
+  '呼吸急促',
+  '哭闹烦躁',
+  '嗜睡乏力',
+];
+
+type MedicationFilterKey = 'all' | 'allergic' | 'mild' | 'safe';
 
 const DISEASE_PRESETS: DiseasePresetTag[] = [
   '体温异常',
@@ -164,6 +214,8 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
   onAddIllness,
   onToggleIllnessHandled,
   onDeleteIllness,
+  onSaveMedication,
+  onDeleteMedication,
 }) => {
   // 按宝宝性别过滤仅适用女孩的疫苗（如 9 岁 HPV）
   const visibleVaccines = useMemo(() => {
@@ -219,6 +271,22 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
   const [illHandled, setIllHandled] = useState(false);
   const [recorder, setRecorder] = useState(currentRecorder || state.profile.recorders[0] || '妈妈');
   const casePhotoInputRef = useRef<HTMLInputElement>(null);
+
+  // 5.5 用药与过敏档案列表与表单状态
+  const [medFilter, setMedFilter] = useState<MedicationFilterKey>('all');
+  const [expandedMedId, setExpandedMedId] = useState<string | null>(null);
+  const [editingMedId, setEditingMedId] = useState<string | null>(null);
+  const [medDrugName, setMedDrugName] = useState('');
+  const [medCategory, setMedCategory] = useState('退烧止痛');
+  const [medDate, setMedDate] = useState(() => getTodayDateStr());
+  const [medDosage, setMedDosage] = useState('');
+  const [medReason, setMedReason] = useState('');
+  const [medReaction, setMedReaction] = useState<MedicationReaction>('safe');
+  const [medAllergySymptom, setMedAllergySymptom] = useState('');
+  const [medNote, setMedNote] = useState('');
+  const [medRecorder, setMedRecorder] = useState(
+    currentRecorder || state.profile.recorders[0] || '妈妈'
+  );
 
   const syncFormFromDose = (dose: VaccineDose) => {
     const matchedOpt =
@@ -430,6 +498,86 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
     onChangeMode('illness');
   };
 
+  // 5.5 用药与过敏表单操作
+  const openCreateMedForm = (defaultReaction: MedicationReaction = 'safe') => {
+    setEditingMedId(null);
+    setMedDrugName('');
+    setMedCategory('退烧止痛');
+    setMedDate(getTodayDateStr());
+    setMedDosage('');
+    setMedReason('');
+    setMedReaction(defaultReaction);
+    setMedAllergySymptom('');
+    setMedNote('');
+    setMedRecorder(currentRecorder || state.profile.recorders[0] || '妈妈');
+    setShowHeaderPanel(false);
+    onChangeMode('medication_form');
+  };
+
+  const openEditMedForm = (rec: MedicationRecord) => {
+    setEditingMedId(rec.id);
+    setMedDrugName(rec.drugName);
+    setMedCategory(rec.category || '其他');
+    setMedDate(rec.date || getTodayDateStr());
+    setMedDosage(rec.dosage || '');
+    setMedReason(rec.reason || '');
+    setMedReaction(rec.reaction);
+    setMedAllergySymptom(rec.allergySymptom || '');
+    setMedNote(rec.note || '');
+    setMedRecorder(rec.recorder || currentRecorder || state.profile.recorders[0] || '妈妈');
+    setShowHeaderPanel(false);
+    onChangeMode('medication_form');
+  };
+
+  const appendAllergySymptomChip = (sym: string) => {
+    setMedAllergySymptom((prev) => {
+      const trimmed = prev.trim();
+      if (!trimmed) return sym;
+      if (trimmed.includes(sym)) return trimmed;
+      return `${trimmed}、${sym}`;
+    });
+  };
+
+  const handleSaveMedForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = medDrugName.trim();
+    if (!trimmedName) return;
+
+    const record: MedicationRecord = {
+      id: editingMedId || `med-${Date.now()}`,
+      drugName: trimmedName,
+      category: medCategory || '其他',
+      date: medDate || getTodayDateStr(),
+      dosage: medDosage.trim() || undefined,
+      reason: medReason.trim() || undefined,
+      reaction: medReaction,
+      allergySymptom:
+        medReaction === 'safe' ? undefined : medAllergySymptom.trim() || undefined,
+      note: medNote.trim() || undefined,
+      recorder: medRecorder,
+    };
+
+    onSaveMedication(record);
+    setExpandedMedId(record.id);
+    onChangeMode('medication');
+  };
+
+  const allMedications = state.medications || [];
+  const allergicMeds = useMemo(
+    () => allMedications.filter((m) => m.reaction === 'allergic'),
+    [allMedications]
+  );
+  const mildMeds = useMemo(
+    () => allMedications.filter((m) => m.reaction === 'mild'),
+    [allMedications]
+  );
+  const filteredMedications = useMemo(() => {
+    return allMedications.filter((m) => {
+      if (medFilter === 'all') return true;
+      return m.reaction === medFilter;
+    });
+  }, [allMedications, medFilter]);
+
   // 5.1 过滤后的疫苗列表（默认聚焦近期 4-5 剂，支持按免费必打 / 自费可选 / 已完成筛选与全部展开）
   const filteredVaccines = useMemo(() => {
     const base = visibleVaccines.filter((dose) => {
@@ -488,10 +636,53 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
       onChangeMode('vaccine');
     } else if (mode === 'illness_form') {
       onChangeMode('illness');
+    } else if (mode === 'medication_form') {
+      onChangeMode('medication');
     } else {
       onBackHome();
     }
   };
+
+  const renderTopModeTabs = (active: 'vaccine' | 'illness' | 'medication') => (
+    <div className="mb-1 flex justify-center">
+      <div className="inline-flex shrink-0 items-center rounded-full border border-white/15 bg-[#152550]/80 p-0.5 backdrop-blur-md shadow-[0_4px_14px_rgba(3,8,24,0.38)]">
+        {(
+          [
+            { id: 'vaccine', label: '疫苗护盾' },
+            { id: 'illness', label: '生病记录' },
+            { id: 'medication', label: '用药过敏' },
+          ] as const
+        ).map((tab) => {
+          const isCurrent = active === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setShowHeaderPanel(false);
+                onChangeMode(tab.id);
+              }}
+              className={`relative rounded-full px-3.5 py-1 transition-all ${
+                isCurrent
+                  ? 'bg-gradient-to-b from-[#ffe25f] via-[#facc34] to-[#f2ab1a] typo-tab-active text-[#1f190d] shadow-[0_2px_10px_rgba(250,204,52,0.45)]'
+                  : 'typo-tab text-indigo-100/80 hover:text-white'
+              }`}
+            >
+              <span>{tab.label}</span>
+              {tab.id === 'medication' && allergicMeds.length > 0 && (
+                <span
+                  aria-label={`${allergicMeds.length} 种过敏药物`}
+                  className="ml-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9.5px] font-bold text-white"
+                >
+                  {allergicMeds.length}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 
   return (
     <div className="relative flex min-h-full w-full min-w-0 max-w-full flex-col overflow-x-clip pb-6">
@@ -588,25 +779,8 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
             )}
 
             <div className="relative z-10 flex w-full min-w-0 max-w-full flex-1 flex-col px-4 pb-3">
-              {/* 顶部二级模式切换胶囊：疫苗护盾 | 生病记录 */}
-              <div className="mb-1 flex justify-center">
-                <div className="inline-flex items-center rounded-full border border-white/15 bg-[#152550]/75 p-0.5 backdrop-blur-md shadow-[0_4px_14px_rgba(3,8,24,0.38)]">
-                  <button
-                    type="button"
-                    onClick={() => onChangeMode('vaccine')}
-                    className="rounded-full bg-gradient-to-b from-[#ffe25f] via-[#facc34] to-[#f2ab1a] px-4 py-1 typo-tab-active text-[#1f190d] shadow-[0_2px_10px_rgba(250,204,52,0.45)]"
-                  >
-                    疫苗护盾
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeMode('illness')}
-                    className="rounded-full px-4 py-1 typo-tab text-indigo-100/80 transition-colors hover:text-white"
-                  >
-                    生病记录
-                  </button>
-                </div>
-              </div>
+              {/* 顶部三级模式切换胶囊：疫苗护盾 | 生病记录 | 用药过敏 */}
+              {renderTopModeTabs('vaccine')}
 
               {/* 英雄插画区：左侧金盾标语 + 右侧持盾小男孩与巴哥犬（置于撕纸卡片后方） */}
               <div className="relative z-10 -mb-5 flex items-end justify-between px-1 pt-1">
@@ -1323,14 +1497,11 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
       )}
 
       {/* =================================================================
-          5.3 生病记录与病历列表页（首屏严格锁定 var(--app-viewport-h)，新建按钮下滑完整显现）
+          5.3 生病记录与病历列表页（新增按钮首屏直接可见，随手可记）
          ================================================================= */}
       {mode === 'illness' && (
         <>
-          <div
-            style={{ minHeight: 'var(--app-viewport-h)' }}
-            className="relative z-10 flex w-full min-w-0 max-w-full flex-col"
-          >
+          <div className="relative z-10 flex w-full min-w-0 max-w-full flex-col">
             <CosmicModuleHeader
               title="治愈工坊"
               subtitle="健康守护"
@@ -1363,29 +1534,12 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
               </div>
             )}
 
-            <div className="relative z-10 flex w-full min-w-0 max-w-full flex-1 flex-col px-4 pb-3">
-              {/* 顶部二级模式切换胶囊：与疫苗页统一居中排布 */}
-              <div className="mb-1 flex justify-center">
-                <div className="inline-flex shrink-0 items-center rounded-full border border-white/15 bg-[#152550]/80 p-0.5 backdrop-blur-md shadow-[0_4px_12px_rgba(3,8,24,0.4)]">
-                  <button
-                    type="button"
-                    onClick={() => onChangeMode('vaccine')}
-                    className="rounded-full px-4 py-1 typo-tab text-indigo-100/80 transition-colors hover:text-white"
-                  >
-                    疫苗护盾
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeMode('illness')}
-                    className="rounded-full bg-gradient-to-b from-[#ffe25f] via-[#facc34] to-[#f2ab1a] px-4 py-1 typo-tab-active text-[#1f190d] shadow-[0_2px_8px_rgba(250,204,52,0.4)]"
-                  >
-                    生病记录
-                  </button>
-                </div>
-              </div>
+            <div className="relative z-10 flex w-full min-w-0 max-w-full flex-1 flex-col px-4 pb-2">
+              {/* 顶部三级模式切换胶囊：疫苗护盾 | 生病记录 | 用药过敏 */}
+              {renderTopModeTabs('illness')}
 
-              {/* 英雄插画区：暖心提示下移贴近熟睡的小朋友与小橘猫（置于撕纸卡片后方） */}
-              <div className="relative z-10 -mb-6 flex flex-col items-center pt-2">
+              {/* 英雄插画区：暖心提示贴近熟睡的小朋友与小橘猫 */}
+              <div className="relative z-10 -mb-6 flex flex-col items-center pt-1.5">
                 <p className="relative z-20 -mb-2 text-center typo-meta text-[#fff8e7]/95 drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]">
                   照顾生病的小宝贝，也要记得好好休息呀～
                 </p>
@@ -1394,14 +1548,14 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
                     src="./assets/extracted/health_sleeping_baby_cat.png"
                     alt="被窝里熟睡的小宝贝与橘猫"
                     referrerPolicy="no-referrer"
-                    className="h-[154px] w-auto max-w-full object-contain drop-shadow-[0_8px_18px_rgba(3,8,24,0.45)]"
+                    className="h-[144px] w-auto max-w-full object-contain drop-shadow-[0_8px_18px_rgba(3,8,24,0.45)]"
                   />
                 </AssetSlot>
               </div>
 
           {/* 撕纸生病记录与病历主卡片 */}
           <div className="diary-paper-card relative z-20 min-w-0 px-1.5 pb-2.5 pt-2">
-            {/* 疾病分类与病历筛选行 */}
+            {/* 疾病分类筛选 + 首屏显眼「+ 新增」按钮 */}
             <div className="mb-2.5 flex min-w-0 items-center justify-between gap-1.5 px-0.5">
               <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
                 {(
@@ -1427,17 +1581,30 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
                   </button>
                 ))}
               </div>
-              <span className="shrink-0 font-typewriter typo-badge text-[#8c7f6f] tabular-nums">
-                {filteredIllnesses.length} 条
-              </span>
+              <button
+                type="button"
+                onClick={() => openCreateIllnessForm('发烧')}
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[#edc247] bg-gradient-to-b from-[#ffe469] to-[#f6bf30] px-2.5 py-1 text-[11.5px] font-bold text-[#241b09] shadow-[0_2px_8px_rgba(246,191,48,0.38)] transition-transform active:scale-95"
+              >
+                <Plus className="h-3.5 w-3.5 stroke-[2.8]" />
+                <span>记生病</span>
+              </button>
             </div>
 
             {filteredIllnesses.length === 0 ? (
-              <div className="rounded-[20px] bg-[#f7f0e2] px-4 py-8 text-center">
+              <div className="rounded-[20px] bg-[#f7f0e2] px-4 py-7 text-center">
                 <div className="font-display text-2xl text-[#24324e]">星球运行平稳</div>
                 <p className="mt-1 typo-meta text-[#786b5c]">
-                  暂无对应的生病与病历记录，向下滑动点击按钮随时记录
+                  暂无对应的生病与病历记录，随时可点下方按钮新增
                 </p>
+                <button
+                  type="button"
+                  onClick={() => openCreateIllnessForm('发烧')}
+                  className="mt-3.5 inline-flex items-center gap-1 rounded-full bg-[#f9cf4c] px-4 py-1.5 text-[12.5px] font-bold text-[#182848] shadow-xs active:scale-95"
+                >
+                  <Plus className="h-3.5 w-3.5 stroke-[2.6]" />
+                  <span>新建生病记录</span>
+                </button>
               </div>
             ) : (
               <div className="space-y-3">
@@ -1649,12 +1816,12 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
             </div>
           </div>
 
-          {/* 底部暖金色主按钮严格置于首屏之下：下滑后完整可见，首屏绝不露出一丁点 */}
-          <div className="relative z-10 mt-4 flex justify-center px-4 pb-3">
+          {/* 底部暖金色主按钮紧随卡片下方，自然可见 */}
+          <div className="relative z-10 mt-3 flex justify-center px-4 pb-3">
             <button
               type="button"
               onClick={() => openCreateIllnessForm('发烧')}
-              className="flex min-h-[48px] w-[78%] items-center justify-center gap-1.5 rounded-full border-2 border-[#fff0a6]/85 bg-gradient-to-b from-[#ffe25e] via-[#facc34] to-[#f1a819] px-6 typo-cta text-[#241b09] shadow-[0_8px_22px_rgba(244,179,30,0.45),inset_0_2px_2px_rgba(255,255,255,0.65)] transition-transform hover:brightness-105 active:scale-[0.97]"
+              className="flex min-h-[46px] w-[78%] items-center justify-center gap-1.5 rounded-full border-2 border-[#fff0a6]/85 bg-gradient-to-b from-[#ffe25e] via-[#facc34] to-[#f1a819] px-6 typo-cta text-[#241b09] shadow-[0_8px_22px_rgba(244,179,30,0.45),inset_0_2px_2px_rgba(255,255,255,0.65)] transition-transform hover:brightness-105 active:scale-[0.97]"
             >
               <Plus className="h-4.5 w-4.5 stroke-[2.5]" />
               <span>新建生病记录</span>
@@ -1764,6 +1931,16 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
                 <p className="typo-meta text-[#7c7163]">记录疾病情况、用药与就诊病历~</p>
               </div>
             </div>
+
+            {allergicMeds.length > 0 && (
+              <div className="mb-3 flex items-start gap-2 rounded-2xl border border-[#ebb4aa] bg-[#fdebe7] px-3 py-2 text-[11.5px] text-[#b42c1d]">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#d13a2a]" />
+                <div className="min-w-0 leading-relaxed">
+                  <span className="font-bold">宝宝过敏禁用提醒：</span>
+                  <span>{allergicMeds.map((m) => m.drugName).join('、')}</span>
+                </div>
+              </div>
+            )}
 
             {/* 可折叠时间选择行（点击右上日历图标或底部时间戳微调） */}
             {showFormTimeRow && (
@@ -2092,6 +2269,603 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
               </div>
             </div>
           </div>
+          </form>
+        </>
+      )}
+
+      {/* =================================================================
+          5.5 用药与过敏档案列表页（置顶过敏警示卡 + 完整用药史记录）
+         ================================================================= */}
+      {mode === 'medication' && (
+        <>
+          <div className="relative z-10 flex w-full min-w-0 max-w-full flex-col">
+            <CosmicModuleHeader
+              title="治愈工坊"
+              subtitle="健康守护"
+              onBack={handleBackClick}
+            />
+
+            <div className="relative z-10 flex w-full min-w-0 max-w-full flex-1 flex-col px-4 pb-2">
+              {renderTopModeTabs('medication')}
+
+              {/* 置顶「药物过敏警示卡」：就医时一秒亮给医生看 */}
+              <div className="mt-2.5">
+                {allergicMeds.length > 0 ? (
+                  <div className="rounded-[22px] border border-rose-300/60 bg-gradient-to-br from-[#641d29]/95 via-[#551724]/95 to-[#3d111e]/95 px-3.5 py-3 shadow-[0_10px_24px_rgba(68,12,24,0.45)] backdrop-blur-md">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-[13px] font-bold text-rose-100">
+                        <ShieldAlert className="h-4.5 w-4.5 shrink-0 text-rose-300" />
+                        <span>过敏禁用药物警示（就医请主动告知）</span>
+                      </div>
+                      <span className="shrink-0 rounded-full bg-rose-500/85 px-2 py-0.5 text-[10.5px] font-bold text-white tabular-nums">
+                        {allergicMeds.length} 种
+                      </span>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {allergicMeds.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setMedFilter('allergic');
+                            setExpandedMedId(m.id);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full border border-rose-300/45 bg-rose-500/25 px-2.5 py-1 text-[12px] font-bold text-rose-50 transition-transform active:scale-95"
+                        >
+                          <AlertTriangle className="h-3 w-3 text-rose-300" />
+                          <span>{m.drugName}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {mildMeds.length > 0 && (
+                      <div className="mt-2 border-t border-white/10 pt-1.5 text-[11px] text-amber-200/90">
+                        另记录 {mildMeds.length} 种慎用/轻微不适药物：{mildMeds.map((m) => m.drugName).join('、')}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2.5 rounded-[22px] border border-white/15 bg-[#132552]/82 px-3.5 py-3 shadow-[0_8px_20px_rgba(3,8,24,0.35)] backdrop-blur-md">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-400/20 text-emerald-300">
+                        <ShieldCheck className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-bold text-[#fff8e7]">
+                          暂无已知过敏药物
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-indigo-100/80">
+                          记录宝宝每次用药与反应，避开致敏药物
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openCreateMedForm('allergic')}
+                      className="shrink-0 rounded-full border border-rose-300/50 bg-rose-500/25 px-2.5 py-1 text-[11px] font-bold text-rose-100 active:scale-95"
+                    >
+                      + 登记过敏药
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 撕纸用药与过敏记录主卡片 */}
+              <div className="diary-paper-card relative z-20 mt-3 min-w-0 px-2 pb-3 pt-2.5">
+                <div className="mb-2.5 flex min-w-0 items-center justify-between gap-1.5">
+                  <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+                    {(
+                      [
+                        { id: 'all', label: `全部 (${allMedications.length})` },
+                        { id: 'allergic', label: `过敏禁用 (${allergicMeds.length})` },
+                        { id: 'mild', label: `慎用 (${mildMeds.length})` },
+                        {
+                          id: 'safe',
+                          label: `安全 (${allMedications.filter((m) => m.reaction === 'safe').length})`,
+                        },
+                      ] as const
+                    ).map((chip) => (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => setMedFilter(chip.id)}
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 typo-badge transition-colors ${
+                          medFilter === chip.id
+                            ? chip.id === 'allergic'
+                              ? 'bg-[#c93524] text-white'
+                              : 'bg-[#21345e] text-amber-100'
+                            : 'bg-[#eee4d1] text-[#6d6153] hover:bg-[#e5d8c0]'
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openCreateMedForm('safe')}
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[#edc247] bg-gradient-to-b from-[#ffe469] to-[#f6bf30] px-2.5 py-1 text-[11.5px] font-bold text-[#241b09] shadow-[0_2px_8px_rgba(246,191,48,0.38)] transition-transform active:scale-95"
+                  >
+                    <Plus className="h-3.5 w-3.5 stroke-[2.8]" />
+                    <span>记用药</span>
+                  </button>
+                </div>
+
+                {filteredMedications.length === 0 ? (
+                  <div className="rounded-[20px] bg-[#f7f0e2] px-4 py-7 text-center">
+                    <img
+                      src="./assets/extracted/health_medicine_bottle.png"
+                      alt=""
+                      aria-hidden="true"
+                      className="mx-auto h-12 w-12 object-contain opacity-90"
+                    />
+                    <div className="mt-2 text-[15px] font-bold text-[#24324e]">
+                      {allMedications.length === 0
+                        ? '还没有用药与过敏记录'
+                        : '该分类下暂无记录'}
+                    </div>
+                    <p className="mt-1 text-[12px] leading-relaxed text-[#786b5c]">
+                      宝宝用过的退烧药、抗生素、外用药都可以记在这里，标记「安全耐受」或「过敏禁用」，复诊时一目了然
+                    </p>
+                    <div className="mt-3.5 flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openCreateMedForm('safe')}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#f9cf4c] px-4 py-1.5 text-[12.5px] font-bold text-[#182848] shadow-xs active:scale-95"
+                      >
+                        <Plus className="h-3.5 w-3.5 stroke-[2.6]" />
+                        <span>记录用过的药</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openCreateMedForm('allergic')}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#e7b4aa] bg-[#fdebe7] px-3.5 py-1.5 text-[12px] font-bold text-[#b93122] active:scale-95"
+                      >
+                        <ShieldAlert className="h-3.5 w-3.5" />
+                        <span>登记过敏药</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredMedications.map((rec) => {
+                      const isAllergic = rec.reaction === 'allergic';
+                      const isMild = rec.reaction === 'mild';
+                      const isExpanded = expandedMedId === rec.id;
+
+                      return (
+                        <div
+                          key={rec.id}
+                          className={`overflow-hidden rounded-[20px] border transition-all ${
+                            isAllergic
+                              ? 'border-[#e8a69b] bg-gradient-to-r from-[#fbe2dc] to-[#fdf0ec]'
+                              : isMild
+                              ? 'border-[#eccd8c] bg-[#fdf6e4]'
+                              : 'border-[#e5d8c2] bg-[#faf4e8]'
+                          }`}
+                        >
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            onClick={() =>
+                              setExpandedMedId((prev) => (prev === rec.id ? null : rec.id))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setExpandedMedId((prev) => (prev === rec.id ? null : rec.id));
+                              }
+                            }}
+                            className="flex w-full cursor-pointer items-start justify-between gap-2 px-3 py-2.5 text-left"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`text-[14px] font-bold ${
+                                    isAllergic ? 'text-[#b92718]' : 'text-[#1c2b48]'
+                                  }`}
+                                >
+                                  {rec.drugName}
+                                </span>
+                                <span className="rounded-md bg-[#efe3cb] px-1.5 py-[1px] text-[10px] font-semibold text-[#6a5d4e]">
+                                  {rec.category}
+                                </span>
+                              </div>
+
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[#6d6154]">
+                                <span className="font-typewriter tabular-nums">
+                                  {rec.date.replace(/-/g, '.')}
+                                </span>
+                                {rec.dosage && <span>· {rec.dosage}</span>}
+                                {rec.reason && <span>· 用于：{rec.reason}</span>}
+                              </div>
+
+                              {rec.allergySymptom && (
+                                <div
+                                  className={`mt-1.5 rounded-xl px-2.5 py-1.5 text-[11.5px] font-medium leading-snug ${
+                                    isAllergic
+                                      ? 'bg-[#e14938]/12 text-[#a82416]'
+                                      : 'bg-[#e8aa24]/15 text-[#7f540e]'
+                                  }`}
+                                >
+                                  <span className="font-bold">
+                                    {isAllergic ? '过敏反应：' : '不适表现：'}
+                                  </span>
+                                  {rec.allergySymptom}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex shrink-0 flex-col items-end gap-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                  isAllergic
+                                    ? 'bg-[#d43c2c] text-white shadow-xs'
+                                    : isMild
+                                    ? 'bg-[#f5d388] text-[#784b0b]'
+                                    : 'bg-[#d8edc9] text-[#35731f]'
+                                }`}
+                              >
+                                {isAllergic
+                                  ? '过敏禁用'
+                                  : isMild
+                                  ? '慎用观察'
+                                  : '安全耐受'}
+                              </span>
+                              <ChevronRight
+                                className={`h-4 w-4 text-[#8a7d6d] transition-transform ${
+                                  isExpanded ? 'rotate-90' : ''
+                                }`}
+                              />
+                            </div>
+                          </div>
+
+                          {isExpanded && (
+                            <div className="space-y-2 border-t border-black/5 bg-white/55 px-3 py-2.5 text-[12px] text-[#4a4036]">
+                              {rec.note && (
+                                <div className="rounded-xl bg-[#f7efe0] px-2.5 py-2 leading-relaxed">
+                                  <span className="font-bold text-[#5a4c3e]">备注：</span>
+                                  {rec.note}
+                                </div>
+                              )}
+                              <div className="flex items-center justify-between text-[11px] text-[#837668]">
+                                <span>记录人：{rec.recorder}</span>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditMedForm(rec)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-[#efe3cb] px-2.5 py-1 font-bold text-[#2b3f6b] hover:bg-[#e5d5b6]"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    <span>编辑</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteMedication(rec.id)}
+                                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 font-semibold text-rose-600 hover:bg-rose-50"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <span>删除</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="relative z-10 mt-3 flex justify-center px-4 pb-3">
+            <button
+              type="button"
+              onClick={() => openCreateMedForm('safe')}
+              className="flex min-h-[46px] w-[78%] items-center justify-center gap-1.5 rounded-full border-2 border-[#fff0a6]/85 bg-gradient-to-b from-[#ffe25e] via-[#facc34] to-[#f1a819] px-6 typo-cta text-[#241b09] shadow-[0_8px_22px_rgba(244,179,30,0.45),inset_0_2px_2px_rgba(255,255,255,0.65)] transition-transform hover:brightness-105 active:scale-[0.97]"
+            >
+              <Pill className="h-4.5 w-4.5 stroke-[2.3]" />
+              <span>新增用药 / 过敏记录</span>
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* =================================================================
+          5.6 新增 / 编辑用药与过敏记录表单页
+         ================================================================= */}
+      {mode === 'medication_form' && (
+        <>
+          <CosmicSubHeader
+            title={editingMedId ? '编辑用药与过敏' : '记录用药与过敏'}
+            onBack={handleBackClick}
+            backLabel="返回用药档案"
+          />
+          <form
+            onSubmit={handleSaveMedForm}
+            className="relative z-10 flex w-full min-w-0 max-w-full flex-1 flex-col px-4 pt-1 pb-safe"
+          >
+            <div className="diary-paper-card relative z-20 px-3 py-3.5">
+              <div className="flex items-center gap-2.5 pb-3">
+                <img
+                  src="./assets/extracted/health_medicine_bottle.png"
+                  alt=""
+                  aria-hidden="true"
+                  className="h-10 w-10 shrink-0 object-contain"
+                />
+                <div>
+                  <h2 className="typo-section-title text-[#182746]">
+                    {editingMedId ? '编辑用药与过敏档案' : '新建用药与过敏记录'}
+                  </h2>
+                  <p className="typo-meta text-[#7c7163]">
+                    记下用过的药品与宝宝耐受反应，过敏药物将自动置顶警示
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3.5">
+                {/* 1. 常用儿科药品快捷填入 + 手动输入 */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#25324e]">
+                      <img
+                        src="./assets/extracted/health_star_small.png"
+                        alt=""
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 object-contain"
+                      />
+                      <span>药品名称</span>
+                    </div>
+                    <span className="text-[11px] text-[#8a7d6d]">可点下方常用药或手动填写</span>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={medDrugName}
+                    onChange={(e) => setMedDrugName(e.target.value)}
+                    placeholder="如：布洛芬混悬液、阿莫西林、西替利嗪滴剂..."
+                    required
+                    className="w-full rounded-2xl border border-[#e3d5be] bg-[#faf4e8] px-3 py-2.5 text-[13.5px] font-semibold text-[#1e2c49] placeholder:font-normal placeholder:text-[#a69a8a] focus:border-[#f0bd3f] focus:outline-none"
+                  />
+
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {COMMON_BABY_DRUGS.map((drug) => {
+                      const active = medDrugName === drug.name;
+                      return (
+                        <button
+                          key={drug.name}
+                          type="button"
+                          onClick={() => {
+                            setMedDrugName(drug.name);
+                            setMedCategory(drug.category);
+                          }}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all active:scale-95 ${
+                            active
+                              ? 'border border-[#ecc048] bg-[#ffe469] text-[#261c07]'
+                              : 'border border-[#e4d7c1] bg-[#f7f1e5] text-[#5c5145] hover:bg-[#efe4d0]'
+                          }`}
+                        >
+                          {drug.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 2. 宝宝耐受 / 过敏反应（核心三选一） */}
+                <div>
+                  <div className="mb-1.5 flex items-center gap-1.5 text-[13px] font-bold text-[#25324e]">
+                    <img
+                      src="./assets/extracted/health_star_small.png"
+                      alt=""
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 object-contain"
+                    />
+                    <span>宝宝耐受与过敏反应</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          id: 'safe',
+                          label: '安全耐受',
+                          sub: '无不良反应',
+                          activeCls:
+                            'border-[#75ba5d] bg-[#e2f3d6] text-[#285f16] shadow-xs',
+                        },
+                        {
+                          id: 'mild',
+                          label: '慎用观察',
+                          sub: '轻微不适',
+                          activeCls:
+                            'border-[#e6b332] bg-[#fff2cc] text-[#7a4f0c] shadow-xs',
+                        },
+                        {
+                          id: 'allergic',
+                          label: '过敏禁用',
+                          sub: '置顶红牌警示',
+                          activeCls:
+                            'border-[#d94938] bg-[#fde2de] text-[#b42618] shadow-xs',
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const selected = medReaction === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setMedReaction(opt.id)}
+                          className={`flex flex-col items-center justify-center rounded-2xl border px-1.5 py-2.5 text-center transition-all active:scale-95 ${
+                            selected
+                              ? opt.activeCls
+                              : 'border-[#e4d7c1] bg-[#faf4e8] text-[#5e5449]'
+                          }`}
+                        >
+                          <span className="text-[12.5px] font-bold">{opt.label}</span>
+                          <span className="mt-0.5 text-[10px] opacity-80">{opt.sub}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 2.5 过敏 / 不良反应具体表现（选择慎用或过敏时展开） */}
+                {medReaction !== 'safe' && (
+                  <div
+                    className={`rounded-2xl border p-3 ${
+                      medReaction === 'allergic'
+                        ? 'border-[#eab3aa] bg-[#fdf0ec]'
+                        : 'border-[#ecd49c] bg-[#fdf7e7]'
+                    }`}
+                  >
+                    <div
+                      className={`mb-1.5 flex items-center gap-1.5 text-[12.5px] font-bold ${
+                        medReaction === 'allergic' ? 'text-[#b42618]' : 'text-[#82540d]'
+                      }`}
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      <span>
+                        {medReaction === 'allergic'
+                          ? '过敏症状与发生时间'
+                          : '轻微不适表现'}
+                      </span>
+                    </div>
+                    <div className="mb-2 flex flex-wrap gap-1.5">
+                      {ALLERGY_SYMPTOM_PRESETS.map((sym) => (
+                        <button
+                          key={sym}
+                          type="button"
+                          onClick={() => appendAllergySymptomChip(sym)}
+                          className="rounded-full border border-black/10 bg-white/85 px-2.5 py-0.5 text-[11px] font-semibold text-[#473c32] active:scale-95"
+                        >
+                          + {sym}
+                        </button>
+                      ))}
+                    </div>
+                    <textarea
+                      rows={2}
+                      maxLength={150}
+                      value={medAllergySymptom}
+                      onChange={(e) => setMedAllergySymptom(e.target.value)}
+                      placeholder="例如：服药后 30 分钟脸颊与躯干出现红色皮疹，停药后逐渐消退..."
+                      className="w-full resize-none rounded-xl border border-black/10 bg-white/90 px-3 py-2 text-[12.5px] text-[#242f46] placeholder:text-[#a69a8a] focus:border-[#d94938] focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                {/* 3. 用药分类 */}
+                <div>
+                  <div className="mb-1.5 text-[12.5px] font-bold text-[#25324e]">药物分类</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {MED_CATEGORIES.map((cat) => {
+                      const active = medCategory === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setMedCategory(cat)}
+                          className={`rounded-full px-2.5 py-1 text-[11.5px] font-bold transition-all active:scale-95 ${
+                            active
+                              ? 'border border-[#f2c144] bg-gradient-to-b from-[#ffe469] to-[#f8c437] text-[#261c07]'
+                              : 'border border-[#e4d7c1] bg-[#f7f1e5] text-[#5b5044]'
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 4. 用药日期 & 剂量频次 */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="block">
+                    <span className="mb-1 block text-[12px] font-bold text-[#25324e]">
+                      用药日期
+                    </span>
+                    <input
+                      type="date"
+                      value={medDate}
+                      onChange={(e) => setMedDate(e.target.value)}
+                      required
+                      className="w-full rounded-2xl border border-[#e3d5be] bg-[#faf4e8] px-3 py-2 font-typewriter text-[12.5px] font-semibold text-[#1e2c49] focus:border-[#f0bd3f] focus:outline-none"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[12px] font-bold text-[#25324e]">
+                      剂量 / 频次（选填）
+                    </span>
+                    <input
+                      type="text"
+                      value={medDosage}
+                      onChange={(e) => setMedDosage(e.target.value)}
+                      placeholder="如 2.5ml / 日3次"
+                      className="w-full rounded-2xl border border-[#e3d5be] bg-[#faf4e8] px-3 py-2 text-[12.5px] text-[#1e2c49] placeholder:text-[#a69a8a] focus:border-[#f0bd3f] focus:outline-none"
+                    />
+                  </label>
+                </div>
+
+                {/* 5. 用药原因 & 备注 */}
+                <div className="space-y-2.5">
+                  <input
+                    type="text"
+                    value={medReason}
+                    onChange={(e) => setMedReason(e.target.value)}
+                    placeholder="用药原因 / 症状（选填，如：发烧 38.8°C、急性中耳炎、湿疹）"
+                    className="w-full rounded-2xl border border-[#e3d5be] bg-[#faf4e8] px-3 py-2 text-[12.5px] text-[#1e2c49] placeholder:text-[#a69a8a] focus:border-[#f0bd3f] focus:outline-none"
+                  />
+                  <textarea
+                    rows={2}
+                    maxLength={150}
+                    value={medNote}
+                    onChange={(e) => setMedNote(e.target.value)}
+                    placeholder="医嘱或护理备注（选填，如：需饭后服用、下次看诊提醒医生替代方案）"
+                    className="w-full resize-none rounded-2xl border border-[#e3d5be] bg-[#faf4e8] px-3 py-2 text-[12.5px] leading-relaxed text-[#1e2c49] placeholder:text-[#a69a8a] focus:border-[#f0bd3f] focus:outline-none"
+                  />
+                </div>
+
+                {/* 记录人 */}
+                <div className="flex items-center justify-between text-[12px] text-[#6d6052]">
+                  <span>记录人</span>
+                  <select
+                    aria-label="选择用药记录人"
+                    value={medRecorder}
+                    onChange={(e) => setMedRecorder(e.target.value)}
+                    className="rounded-full border border-[#e3d5be] bg-[#f7f1e5] px-3 py-1 text-[12px] font-semibold text-[#25324e]"
+                  >
+                    {state.profile.recorders.map((rec) => (
+                      <option key={rec} value={rec}>
+                        {rec}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* 取消 + 保存 */}
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onChangeMode('medication')}
+                    className="min-h-[44px] rounded-full border border-[#dfd3be] bg-[#f5efe3] typo-item-title text-[#4a4238] shadow-xs transition-transform active:scale-95"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-[#fff0a6] bg-gradient-to-b from-[#ffe25e] via-[#facc34] to-[#f1a819] typo-cta text-[#241b09] shadow-[0_6px_16px_rgba(244,179,30,0.42),inset_0_1.5px_1.5px_rgba(255,255,255,0.65)] transition-transform active:scale-95"
+                  >
+                    <img
+                      src="./assets/extracted/health_star_small.png"
+                      alt=""
+                      aria-hidden="true"
+                      className="h-4 w-4 object-contain"
+                    />
+                    <span>保存档案</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </form>
         </>
       )}

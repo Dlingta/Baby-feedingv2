@@ -159,6 +159,22 @@ export interface IllnessRecord {
   updatedAt?: string;
 }
 
+export type MedicationReaction = 'safe' | 'mild' | 'allergic';
+
+export interface MedicationRecord {
+  id: string;
+  drugName: string;
+  category: string;
+  date: string; // YYYY-MM-DD
+  dosage?: string;
+  reason?: string;
+  reaction: MedicationReaction;
+  allergySymptom?: string;
+  note?: string;
+  recorder: string;
+  updatedAt?: string;
+}
+
 export interface ChecklistItem {
   id: string;
   title: string;
@@ -189,6 +205,7 @@ export interface PlanetAppState {
   growths: GrowthRecord[];
   vaccines: VaccineDose[];
   illnesses: IllnessRecord[];
+  medications?: MedicationRecord[];
   checklist: ChecklistItem[];
   syncMeta?: PlanetSyncMeta;
 }

@@ -1,11 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownUp,
   Calendar,
+  ChevronLeft,
   ChevronRight,
   Loader2,
   Mic,
   Pencil,
   RotateCcw,
+  Search,
   Sparkles,
   Square,
   Trash2,
@@ -58,6 +61,8 @@ interface BrowserSpeechRecognitionLike {
   stop(): void;
 }
 
+const MILESTONE_SEARCH_HINTS = ['第一次', '走路', '发现手', '翻身', '抬头', '笑'];
+
 function getWeatherSrc(weather: DiaryWeather): string {
   return (
     WEATHER_OPTIONS.find((w) => w.id === weather)?.iconSrc ??
@@ -67,6 +72,82 @@ function getWeatherSrc(weather: DiaryWeather): string {
 
 function getMoodOption(mood: DiaryMood) {
   return MOOD_OPTIONS.find((m) => m.id === mood) ?? MOOD_OPTIONS[0];
+}
+
+function compareDiariesByDate(a: DiaryEntry, b: DiaryEntry, order: 'desc' | 'asc'): number {
+  const dateCmp = order === 'desc' ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date);
+  if (dateCmp !== 0) return dateCmp;
+  const tsA = a.updatedAt ? Date.parse(a.updatedAt) || 0 : 0;
+  const tsB = b.updatedAt ? Date.parse(b.updatedAt) || 0 : 0;
+  if (tsA !== tsB) return order === 'desc' ? tsB - tsA : tsA - tsB;
+  return order === 'desc' ? b.id.localeCompare(a.id) : a.id.localeCompare(b.id);
+}
+
+function formatMonthLabel(ym: string): string {
+  const [y, m] = ym.split('-');
+  if (!y || !m) return ym;
+  return `${y}年${parseInt(m, 10)}月`;
+}
+
+function formatDateCn(ymd: string): string {
+  const [, m, d] = ymd.split('-');
+  if (!m || !d) return ymd;
+  return `${parseInt(m, 10)}月${parseInt(d, 10)}日`;
+}
+
+function shiftYearMonth(ym: string, deltaMonths: number): string {
+  const [yStr, mStr] = ym.split('-');
+  const y = parseInt(yStr, 10);
+  const m = parseInt(mStr, 10);
+  if (!Number.isFinite(y) || !Number.isFinite(m)) return getTodayDateStr().slice(0, 7);
+  const d = new Date(y, m - 1 + deltaMonths, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function buildCalendarDays(ym: string): Array<{ ymd: string; day: number } | null> {
+  const [yStr, mStr] = ym.split('-');
+  const y = parseInt(yStr, 10);
+  const m = parseInt(mStr, 10);
+  if (!Number.isFinite(y) || !Number.isFinite(m)) return [];
+  const firstWeekday = new Date(y, m - 1, 1).getDay(); // 0=日..6=六
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const cells: Array<{ ymd: string; day: number } | null> = [];
+  for (let i = 0; i < firstWeekday; i++) {
+    cells.push(null);
+  }
+  for (let day = 1; day <= daysInMonth; day++) {
+    const ymd = `${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    cells.push({ ymd, day });
+  }
+  return cells;
+}
+
+const WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'];
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function renderHighlightedText(text: string, tokens: string[]): React.ReactNode {
+  if (!tokens.length || !text) return text;
+  const uniqueTokens = Array.from(new Set(tokens.filter(Boolean))).sort(
+    (a, b) => b.length - a.length
+  );
+  if (uniqueTokens.length === 0) return text;
+  const regex = new RegExp(`(${uniqueTokens.map(escapeRegExp).join('|')})`, 'gi');
+  const parts = text.split(regex);
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark
+        key={`${part}-${idx}`}
+        className="rounded-[4px] bg-[#ffe478] px-0.5 text-[#152547]"
+      >
+        {part}
+      </mark>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    )
+  );
 }
 
 export const DiaryScreen: React.FC<DiaryScreenProps> = ({
@@ -82,8 +163,20 @@ export const DiaryScreen: React.FC<DiaryScreenProps> = ({
   const [selectedId, setSelectedId] = useState<string>(state.diaries[0]?.id ?? '');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [returnToDetailAfterForm, setReturnToDetailAfterForm] = useState(false);
+
+  // 两套检索方式：按时间看（全部 / 当月 / 选某一天拉起日历） & 搜关键词（支持多词检索与高亮）
+  const todayStr = getTodayDateStr();
+  const currentMonthKey = todayStr.slice(0, 7);
+  const currentMonthLabel = `${parseInt(todayStr.slice(5, 7), 10)}月`;
+
+  const [retrieveMode, setRetrieveMode] = useState<'time' | 'search'>('time');
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [filterMonth, setFilterMonth] = useState<string>('');
   const [filterDate, setFilterDate] = useState<string>('');
-  const [showDateFilter, setShowDateFilter] = useState(false);
+  const [showCalendarPanel, setShowCalendarPanel] = useState(false);
+  const [calendarViewMonth, setCalendarViewMonth] = useState<string>(() => currentMonthKey);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   // 详情页照片大图灯箱预览
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -424,21 +517,131 @@ export const DiaryScreen: React.FC<DiaryScreenProps> = ({
     }
   };
 
-  const filteredDiaries = filterDate
-    ? state.diaries.filter((d) => d.date === filterDate)
-    : state.diaries;
+  // 始终严格按日记日期（entry.date）排序，补写前几天的日记也会按真实日期归位
+  const sortedDiaries = useMemo(
+    () =>
+      [...state.diaries].sort((a, b) =>
+        compareDiariesByDate(a, b, retrieveMode === 'time' ? sortOrder : 'desc')
+      ),
+    [state.diaries, retrieveMode, sortOrder]
+  );
+
+  // 统计哪些日期写过日记，用于在日历上点亮金色小圆点
+  const diaryDatesSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const d of state.diaries) {
+      if (d.date) set.add(d.date);
+    }
+    return set;
+  }, [state.diaries]);
+
+  const calendarDays = useMemo(() => buildCalendarDays(calendarViewMonth), [calendarViewMonth]);
+  const calendarMonthDiaryCount = useMemo(
+    () => state.diaries.filter((d) => d.date?.startsWith(calendarViewMonth)).length,
+    [state.diaries, calendarViewMonth]
+  );
+
+  const searchTokens = useMemo(
+    () =>
+      searchQuery
+        .trim()
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean),
+    [searchQuery]
+  );
+
+  const filteredDiaries = useMemo(() => {
+    if (retrieveMode === 'search') {
+      if (searchTokens.length === 0) return sortedDiaries;
+      return sortedDiaries.filter((entry) => {
+        const mood = getMoodOption(entry.mood);
+        const haystack = [
+          entry.content,
+          entry.reflection || '',
+          entry.recorder,
+          entry.date,
+          entry.date.replace(/-/g, '.'),
+          formatDateCn(entry.date),
+          mood.label,
+          mood.sub,
+        ]
+          .join(' ')
+          .toLowerCase();
+        return searchTokens.every((token) => haystack.includes(token));
+      });
+    }
+
+    if (filterDate) {
+      return sortedDiaries.filter((d) => d.date === filterDate);
+    }
+    if (filterMonth) {
+      return sortedDiaries.filter((d) => d.date.startsWith(filterMonth));
+    }
+    return sortedDiaries;
+  }, [sortedDiaries, retrieveMode, searchTokens, filterDate, filterMonth]);
+
+  // 按时间看时，按「YYYY年M月」进行分组展示，方便翻阅跨月回忆
+  const groupedTimeDiaries = useMemo(() => {
+    const groups: { monthKey: string; label: string; entries: DiaryEntry[] }[] = [];
+    for (const entry of filteredDiaries) {
+      const monthKey = entry.date ? entry.date.slice(0, 7) : 'unknown';
+      const last = groups[groups.length - 1];
+      if (last && last.monthKey === monthKey) {
+        last.entries.push(entry);
+      } else {
+        groups.push({
+          monthKey,
+          label: monthKey === 'unknown' ? '星光记录' : formatMonthLabel(monthKey),
+          entries: [entry],
+        });
+      }
+    }
+    return groups;
+  }, [filteredDiaries]);
 
   const activeIndex = Math.max(
     0,
     filteredDiaries.findIndex((d) => d.id === selectedId)
   );
-  const activeDetail = filteredDiaries[activeIndex] || filteredDiaries[0] || null;
+  const activeDetail =
+    filteredDiaries.find((d) => d.id === selectedId) ||
+    sortedDiaries.find((d) => d.id === selectedId) ||
+    filteredDiaries[0] ||
+    sortedDiaries[0] ||
+    null;
   const isEmptyView =
     mode === 'empty' ||
     ((mode === 'list' || mode === 'detail') && state.diaries.length === 0);
 
   const scrollThumbPercent =
     filteredDiaries.length > 1 ? (activeIndex / (filteredDiaries.length - 1)) * 62 : 0;
+
+  const hasActiveFilter =
+    retrieveMode === 'search'
+      ? searchTokens.length > 0
+      : Boolean(filterDate || filterMonth);
+
+  const handleClearRetrieval = () => {
+    hapticTap();
+    setFilterDate('');
+    setFilterMonth('');
+    setShowCalendarPanel(false);
+    setSearchQuery('');
+  };
+
+  const handleToggleCalendarPanel = () => {
+    hapticTap();
+    setRetrieveMode('time');
+    setShowCalendarPanel((prev) => {
+      const next = !prev;
+      if (next) {
+        const targetYm = filterDate ? filterDate.slice(0, 7) : filterMonth || currentMonthKey;
+        setCalendarViewMonth(targetYm);
+      }
+      return next;
+    });
+  };
 
   return (
     <div className="relative flex min-h-full w-full min-w-0 max-w-full flex-col overflow-x-clip pb-6">
@@ -509,34 +712,10 @@ export const DiaryScreen: React.FC<DiaryScreenProps> = ({
           title="星光碎片"
           subtitle="成长日记"
           onBack={onBackHome}
-          onCalendarClick={() => setShowDateFilter((v) => !v)}
-          calendarActive={Boolean(filterDate || showDateFilter)}
-          calendarLabel="按日期筛选日记"
+          onCalendarClick={handleToggleCalendarPanel}
+          calendarActive={Boolean(filterDate || showCalendarPanel)}
+          calendarLabel="打开日历选择某一天"
         />
-      )}
-
-      {/* 日期检索展开条 (仅一级列表页显示) */}
-      {showDateFilter && mode === 'list' && (
-        <div className="relative z-20 mx-4 mb-2.5 flex items-center justify-between gap-2 rounded-[20px] border border-white/15 bg-[#10204a]/88 px-3.5 py-2.5 text-xs shadow-[0_10px_24px_rgba(3,8,24,0.4)] backdrop-blur-md">
-          <span className="text-indigo-100">按日期检索：</span>
-          <div className="flex items-center gap-2">
-            <input
-              type="date"
-              value={filterDate}
-              onChange={(e) => setFilterDate(e.target.value)}
-              className="rounded-lg border border-white/15 bg-[#0a1636] px-2 py-1 text-xs text-amber-100"
-            />
-            {filterDate && (
-              <button
-                type="button"
-                onClick={() => setFilterDate('')}
-                className="text-amber-300 underline"
-              >
-                全部
-              </button>
-            )}
-          </div>
-        </div>
       )}
 
       {/* =================================================================
@@ -1096,12 +1275,12 @@ export const DiaryScreen: React.FC<DiaryScreenProps> = ({
          ================================================================= */}
       {mode === 'list' && !isEmptyView && (
         <div className="relative z-10 flex flex-col gap-4 px-4 pt-1">
-          {/* 1. 顶部破形荒野插画横幅卡 */}
+          {/* 1. 顶部破形捕星插画横幅卡（已有日记时显示已点亮星光数，引导继续记录） */}
           <div className="relative mt-2 pt-3">
             <button
               type="button"
               onClick={openCreateForm}
-              aria-label="写一篇新日记：这里是一片荒野，种下第一颗星星吧"
+              aria-label={`写一篇新日记：已点亮 ${state.diaries.length} 颗星光，再种一颗小星星吧`}
               className="diary-paper-card group relative flex min-h-[110px] w-full items-center text-left transition-transform active:scale-[0.99]"
             >
               <AssetSlot
@@ -1119,10 +1298,10 @@ export const DiaryScreen: React.FC<DiaryScreenProps> = ({
 
               <div className="ml-auto flex w-[47%] flex-col items-start justify-center py-1 pl-1 pr-0.5">
                 <p className="text-[14.5px] font-semibold leading-[1.6] tracking-wide text-[#1a2b4c]">
-                  这里是一片荒野，
+                  已点亮 <span className="font-typewriter text-[#c8820a] tabular-nums">{state.diaries.length}</span> 颗星光，
                   <br />
                   <span className="inline-flex items-center gap-1">
-                    <span>种下第一颗星星吧</span>
+                    <span>再种一颗小星星吧</span>
                     <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="none" aria-hidden="true">
                       <path
                         d="M10 2L11.8 7.1L17.2 7.4L13 10.7L14.4 16L10 13L5.6 16L7 10.7L2.8 7.4L8.2 7.1L10 2Z"
@@ -1152,70 +1331,467 @@ export const DiaryScreen: React.FC<DiaryScreenProps> = ({
             </button>
           </div>
 
-          {/* 2. 中部日记卡片列表 + 右侧金色星光滚动指示条 */}
-          <div className="relative pr-2.5">
-            <div className="flex flex-col gap-3.5">
-              {filteredDiaries.map((entry) => {
-                const age = calculatePlanetAge(state.profile.birthDate, entry.date);
-                const isSelected = activeDetail?.id === entry.id;
-                const thumb = entry.photos[0] || './assets/extracted/diary_photo_cat.png';
-                const previewText = entry.content.replace(/\n/g, '');
+          {/* 1.5 双模式检索栏：按时间看 | 搜关键词 */}
+          <div className="rounded-[22px] border border-white/15 bg-[#10204a]/82 p-2.5 shadow-[0_10px_24px_rgba(3,8,24,0.36)] backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center rounded-full border border-white/12 bg-[#0a1636]/85 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticTap();
+                    setRetrieveMode('time');
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[12px] font-bold transition-all ${
+                    retrieveMode === 'time'
+                      ? 'bg-gradient-to-b from-[#ffe25f] to-[#f4b324] text-[#1f1809] shadow-[0_2px_8px_rgba(244,179,36,0.4)]'
+                      : 'text-indigo-100/80 hover:text-white'
+                  }`}
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                  <span>按时间看</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticTap();
+                    setRetrieveMode('search');
+                    setShowCalendarPanel(false);
+                    window.setTimeout(() => searchInputRef.current?.focus(), 60);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[12px] font-bold transition-all ${
+                    retrieveMode === 'search'
+                      ? 'bg-gradient-to-b from-[#ffe25f] to-[#f4b324] text-[#1f1809] shadow-[0_2px_8px_rgba(244,179,36,0.4)]'
+                      : 'text-indigo-100/80 hover:text-white'
+                  }`}
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  <span>搜关键词</span>
+                </button>
+              </div>
 
-                return (
+              {retrieveMode === 'time' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticTap();
+                    setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-white/8 px-2.5 py-1 text-[11px] font-semibold text-amber-100/90 transition-colors hover:bg-white/14 active:scale-95"
+                  aria-label="切换时间排序方向"
+                >
+                  <ArrowDownUp className="h-3 w-3 text-[#f9cf4c]" />
+                  <span>{sortOrder === 'desc' ? '最新在前' : '最早在前'}</span>
+                </button>
+              ) : (
+                <span className="shrink-0 pr-1 text-[11px] font-medium text-amber-200/85 tabular-nums">
+                  {searchTokens.length > 0
+                    ? `找到 ${filteredDiaries.length} 篇`
+                    : `共 ${state.diaries.length} 篇`}
+                </span>
+              )}
+            </div>
+
+            {retrieveMode === 'time' ? (
+              <div className="mt-2.5">
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
                   <button
-                    key={entry.id}
                     type="button"
-                    onClick={() => openDetailPage(entry.id)}
-                    className={`diary-paper-card flex w-full items-center gap-2.5 text-left transition-all active:scale-[0.985] ${
-                      isSelected
-                        ? 'drop-shadow-[0_0_12px_rgba(253,224,71,0.38)]'
-                        : 'opacity-[0.96] hover:opacity-100'
+                    onClick={() => {
+                      hapticTap();
+                      setFilterMonth('');
+                      setFilterDate('');
+                      setShowCalendarPanel(false);
+                    }}
+                    className={`shrink-0 rounded-full px-3 py-1 text-[11.5px] font-semibold transition-all active:scale-95 ${
+                      !filterMonth && !filterDate && !showCalendarPanel
+                        ? 'bg-[#f9cf4c] text-[#182848] shadow-[0_2px_8px_rgba(249,207,76,0.35)]'
+                        : 'bg-white/10 text-indigo-100/85 hover:bg-white/15'
                     }`}
                   >
-                    <div className="relative h-[64px] w-[64px] shrink-0 overflow-hidden rounded-[12px] bg-[#efe2c6] shadow-xs">
-                      <img
-                        src={thumb}
-                        alt="日记缩略图"
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover"
-                      />
-                      {entry.photos.length > 0 && (
-                        <span className="absolute bottom-1 right-1 rounded-[6px] bg-[#232b3c]/78 px-1.5 py-[1px] text-[10px] font-semibold leading-tight text-white tabular-nums">
-                          {entry.photos.length}+
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="min-w-0 flex-1 py-0.5">
-                      <div className="flex items-center gap-2.5 text-[11.5px] font-medium text-[#2b3c5e] tabular-nums">
-                        <span className="font-typewriter tracking-tight">
-                          {entry.date.replace(/-/g, '.')}
-                        </span>
-                        <span>{age ? `登陆第 ${age.days} 天` : '星光记录'}</span>
-                      </div>
-
-                      <p className="mt-1 line-clamp-2 text-[14px] font-semibold leading-[1.35] text-[#152547]">
-                        {previewText}
-                      </p>
-
-                      <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-[#7b7063]">
-                        <User className="h-3 w-3 stroke-[2] text-[#a39481]" />
-                        <span>{entry.recorder}</span>
-                      </div>
-                    </div>
-
-                    <div className="shrink-0 self-start pt-0.5">
-                      <img
-                        src={getWeatherSrc(entry.weather)}
-                        alt="今日天气"
-                        referrerPolicy="no-referrer"
-                        className="h-9 w-9 object-contain"
-                      />
-                    </div>
+                    全部 ({state.diaries.length})
                   </button>
-                );
-              })}
-            </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hapticTap();
+                      const active = !filterDate && filterMonth === currentMonthKey;
+                      setFilterDate('');
+                      setShowCalendarPanel(false);
+                      setFilterMonth(active ? '' : currentMonthKey);
+                    }}
+                    className={`shrink-0 rounded-full px-3 py-1 text-[11.5px] font-semibold transition-all active:scale-95 tabular-nums ${
+                      !filterDate && !showCalendarPanel && filterMonth === currentMonthKey
+                        ? 'bg-[#f9cf4c] text-[#182848] shadow-[0_2px_8px_rgba(249,207,76,0.35)]'
+                        : 'bg-white/10 text-indigo-100/85 hover:bg-white/15'
+                    }`}
+                  >
+                    {currentMonthLabel}
+                  </button>
+
+                  {filterMonth && filterMonth !== currentMonthKey && !filterDate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hapticTap();
+                        setFilterMonth('');
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#f9cf4c] px-3 py-1 text-[11.5px] font-semibold text-[#182848] shadow-[0_2px_8px_rgba(249,207,76,0.35)] tabular-nums"
+                    >
+                      <span>{formatMonthLabel(filterMonth)}</span>
+                      <X className="h-3 w-3 stroke-[2.5]" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleToggleCalendarPanel}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-semibold transition-all active:scale-95 ${
+                      showCalendarPanel || Boolean(filterDate)
+                        ? 'bg-[#f9cf4c] text-[#182848] shadow-[0_2px_8px_rgba(249,207,76,0.35)]'
+                        : 'border border-white/15 bg-white/10 text-indigo-100/90 hover:bg-white/15'
+                    }`}
+                  >
+                    <Calendar className="h-3 w-3" />
+                    <span className={filterDate ? 'font-typewriter tabular-nums' : ''}>
+                      {filterDate ? filterDate.slice(5).replace('-', '.') : '选某一天'}
+                    </span>
+                  </button>
+
+                  {filterDate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hapticTap();
+                        setFilterDate('');
+                        setShowCalendarPanel(false);
+                      }}
+                      aria-label="清除指定日期"
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/15 text-amber-200 hover:bg-white/25 active:scale-90"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* 可视化手绘星空日历面板：点击「选某一天」或右上角日历立即展开 */}
+                {showCalendarPanel && (
+                  <div className="mt-2.5 rounded-[18px] border border-[#e7d8bc] bg-[#faf4e8] p-3 text-[#182848] shadow-[0_8px_20px_rgba(3,8,24,0.28)]">
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hapticTap();
+                          setCalendarViewMonth((prev) => shiftYearMonth(prev, -1));
+                        }}
+                        aria-label="上个月"
+                        className="flex h-7 w-7 items-center justify-center rounded-full border border-[#e2d4ba] bg-[#f4ead6] text-[#4e4233] transition-transform active:scale-90"
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </button>
+
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13.5px] font-bold tracking-wide text-[#182848] tabular-nums">
+                          {formatMonthLabel(calendarViewMonth)}
+                        </span>
+                        {calendarViewMonth !== currentMonthKey && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              hapticTap();
+                              setCalendarViewMonth(currentMonthKey);
+                            }}
+                            className="rounded-full bg-[#f4e6c6] px-2 py-0.5 text-[10.5px] font-bold text-[#7a5616] active:scale-95"
+                          >
+                            回本月
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hapticTap();
+                          setCalendarViewMonth((prev) => shiftYearMonth(prev, 1));
+                        }}
+                        aria-label="下个月"
+                        className="flex h-7 w-7 items-center justify-center rounded-full border border-[#e2d4ba] bg-[#f4ead6] text-[#4e4233] transition-transform active:scale-90"
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-1 text-center text-[10.5px] font-semibold text-[#8c7e6c]">
+                      {WEEKDAY_LABELS.map((wd) => (
+                        <div key={wd} className="py-0.5">
+                          {wd}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="mt-1 grid grid-cols-7 gap-1">
+                      {calendarDays.map((cell, idx) => {
+                        if (!cell) {
+                          return <div key={`empty-${idx}`} className="h-9" />;
+                        }
+                        const isSelected = filterDate === cell.ymd;
+                        const isToday = cell.ymd === todayStr;
+                        const hasDiary = diaryDatesSet.has(cell.ymd);
+
+                        return (
+                          <button
+                            key={cell.ymd}
+                            type="button"
+                            onClick={() => {
+                              hapticTap();
+                              setFilterMonth('');
+                              setFilterDate(cell.ymd);
+                              setShowCalendarPanel(false);
+                            }}
+                            className={`relative flex h-9 flex-col items-center justify-center rounded-xl text-[12.5px] transition-all active:scale-90 tabular-nums ${
+                              isSelected
+                                ? 'bg-gradient-to-b from-[#ffe25f] to-[#f4b324] font-bold text-[#1f1809] shadow-[0_2px_8px_rgba(244,179,36,0.45)]'
+                                : isToday
+                                ? 'bg-[#f4e8ce] font-bold text-[#182848] ring-1 ring-[#e6b332]'
+                                : hasDiary
+                                ? 'bg-[#f4ecd9]/80 font-semibold text-[#182848] hover:bg-[#efe2c4]'
+                                : 'text-[#7c7061] hover:bg-[#f1e7d2]/70'
+                            }`}
+                          >
+                            <span className="leading-none">{cell.day}</span>
+                            <span
+                              className={`mt-1 h-1.5 w-1.5 rounded-full ${
+                                hasDiary
+                                  ? isSelected
+                                    ? 'bg-[#182848]'
+                                    : 'bg-[#e8a317]'
+                                  : 'bg-transparent'
+                              }`}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-2.5 flex items-center justify-between border-t border-dashed border-[#e2d4ba] pt-2 text-[11px]">
+                      <div className="flex items-center gap-2 text-[#76695a]">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#e8a317]" />
+                          <span>有日记</span>
+                        </span>
+                        {calendarMonthDiaryCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              hapticTap();
+                              setFilterDate('');
+                              setFilterMonth(calendarViewMonth);
+                              setShowCalendarPanel(false);
+                            }}
+                            className="font-semibold text-[#9a6710] underline underline-offset-2"
+                          >
+                            看整月 ({calendarMonthDiaryCount}篇)
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        {filterDate && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              hapticTap();
+                              setFilterDate('');
+                              setShowCalendarPanel(false);
+                            }}
+                            className="font-semibold text-rose-600"
+                          >
+                            清除日期
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowCalendarPanel(false)}
+                          className="font-semibold text-[#6f6150]"
+                        >
+                          收起
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="mt-2.5">
+                <div className="flex items-center gap-2 rounded-2xl border border-[#f5d57a]/35 bg-[#faf4e8] px-3 py-2 shadow-inner">
+                  <Search className="h-4 w-4 shrink-0 text-[#8a7554]" />
+                  <input
+                    ref={searchInputRef}
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="搜关键词，如：第一次走路、发现手、翻身..."
+                    className="w-full min-w-0 bg-transparent text-[13px] text-[#182848] placeholder:text-[#9c8e7c] focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        searchInputRef.current?.focus();
+                      }}
+                      aria-label="清空搜索关键词"
+                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#e6d7b8] text-[#5c4b32] active:scale-90"
+                    >
+                      <X className="h-3 w-3 stroke-[2.5]" />
+                    </button>
+                  )}
+                </div>
+
+                {!searchQuery.trim() && (
+                  <div className="mt-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    <span className="shrink-0 text-[10.5px] text-indigo-200/75">常搜：</span>
+                    {MILESTONE_SEARCH_HINTS.map((hint) => (
+                      <button
+                        key={hint}
+                        type="button"
+                        onClick={() => {
+                          hapticTap();
+                          setSearchQuery(hint);
+                        }}
+                        className="shrink-0 rounded-full border border-white/12 bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-100/90 transition-colors hover:bg-white/18 active:scale-95"
+                      >
+                        {hint}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 2. 中部日记卡片列表（按日记时间排序 + 月份分组 / 关键词命中高亮） */}
+          <div className="relative pr-2.5">
+            {filteredDiaries.length === 0 ? (
+              <div className="diary-paper-card flex flex-col items-center px-4 py-7 text-center">
+                <p className="text-[14px] font-bold text-[#182848]">
+                  {retrieveMode === 'search'
+                    ? `没有找到包含「${searchQuery.trim()}」的日记`
+                    : filterDate
+                    ? `${filterDate.replace(/-/g, '.')} 这一天还没有日记哦`
+                    : '这个时间段还没有日记记录'}
+                </p>
+                <p className="mt-1 text-[12px] text-[#7b7063]">
+                  {retrieveMode === 'search'
+                    ? '试试换个关键词，或用空格拆分多个词（例如「第一次 手」）'
+                    : '可以点上方卡片补写那一天的星光记录，或查看全部日记'}
+                </p>
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={handleClearRetrieval}
+                    className="mt-3.5 rounded-full bg-[#f9cf4c] px-4 py-1.5 text-[12.5px] font-bold text-[#182848] shadow-xs transition-transform active:scale-95"
+                  >
+                    查看全部日记
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3.5">
+                {(retrieveMode === 'time' && !filterDate
+                  ? groupedTimeDiaries
+                  : [{ monthKey: 'flat', label: '', entries: filteredDiaries }]
+                ).map((group) => (
+                  <div key={group.monthKey} className="flex flex-col gap-3">
+                    {group.label && (
+                      <div className="flex items-center gap-2 px-1 pt-0.5">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-300/30 bg-[#15295c]/80 px-2.5 py-0.5 text-[11.5px] font-bold text-amber-200 tabular-nums">
+                          <span>{group.label}</span>
+                          <span className="text-amber-200/70">· {group.entries.length} 篇</span>
+                        </span>
+                        <span className="h-[1px] flex-1 bg-gradient-to-r from-amber-200/30 to-transparent" />
+                      </div>
+                    )}
+
+                    {group.entries.map((entry) => {
+                      const age = calculatePlanetAge(state.profile.birthDate, entry.date);
+                      const isSelected = activeDetail?.id === entry.id;
+                      const thumb = entry.photos[0] || './assets/extracted/diary_photo_cat.png';
+                      const previewText = entry.content.replace(/\n/g, ' ');
+                      const activeHighlightTokens = retrieveMode === 'search' ? searchTokens : [];
+                      const reflectionMatched =
+                        activeHighlightTokens.length > 0 &&
+                        Boolean(entry.reflection) &&
+                        activeHighlightTokens.some((t) =>
+                          entry.reflection!.toLowerCase().includes(t)
+                        );
+
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() => openDetailPage(entry.id)}
+                          className={`diary-paper-card flex w-full items-center gap-2.5 text-left transition-all active:scale-[0.985] ${
+                            isSelected
+                              ? 'drop-shadow-[0_0_12px_rgba(253,224,71,0.38)]'
+                              : 'opacity-[0.96] hover:opacity-100'
+                          }`}
+                        >
+                          <div className="relative h-[64px] w-[64px] shrink-0 overflow-hidden rounded-[12px] bg-[#efe2c6] shadow-xs">
+                            <img
+                              src={thumb}
+                              alt="日记缩略图"
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-cover"
+                            />
+                            {entry.photos.length > 0 && (
+                              <span className="absolute bottom-1 right-1 rounded-[6px] bg-[#232b3c]/78 px-1.5 py-[1px] text-[10px] font-semibold leading-tight text-white tabular-nums">
+                                {entry.photos.length}+
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1 py-0.5">
+                            <div className="flex items-center gap-2.5 text-[11.5px] font-medium text-[#2b3c5e] tabular-nums">
+                              <span className="font-typewriter tracking-tight">
+                                {entry.date.replace(/-/g, '.')}
+                              </span>
+                              <span>{age ? `登陆第 ${age.days} 天` : '星光记录'}</span>
+                            </div>
+
+                            <p className="mt-1 line-clamp-2 text-[14px] font-semibold leading-[1.35] text-[#152547]">
+                              {renderHighlightedText(previewText, activeHighlightTokens)}
+                            </p>
+
+                            {reflectionMatched && entry.reflection && (
+                              <p className="mt-0.5 line-clamp-1 text-[11.5px] text-[#6d5c46]">
+                                感想：{renderHighlightedText(entry.reflection, activeHighlightTokens)}
+                              </p>
+                            )}
+
+                            <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-[#7b7063]">
+                              <User className="h-3 w-3 stroke-[2] text-[#a39481]" />
+                              <span>
+                                {renderHighlightedText(entry.recorder, activeHighlightTokens)}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="shrink-0 self-start pt-0.5">
+                            <img
+                              src={getWeatherSrc(entry.weather)}
+                              alt="今日天气"
+                              referrerPolicy="no-referrer"
+                              className="h-9 w-9 object-contain"
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
 
             {filteredDiaries.length > 1 && (
               <div

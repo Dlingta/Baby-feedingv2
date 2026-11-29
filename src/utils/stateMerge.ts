@@ -174,6 +174,13 @@ export function mergePlanetStates(
       toTs(b.updatedAt) - toTs(a.updatedAt)
   );
 
+  const medicationsRes = mergeCollectionById(
+    local.medications || [],
+    remote.medications || [],
+    deletedIds,
+    (a, b) => b.date.localeCompare(a.date) || toTs(b.updatedAt) - toTs(a.updatedAt)
+  );
+
   const profile = mergeProfile(
     local.profile,
     remote.profile,
@@ -197,6 +204,7 @@ export function mergePlanetStates(
       growths: growthsRes.items,
       vaccines,
       illnesses: illnessesRes.items,
+      medications: medicationsRes.items,
       checklist,
       syncMeta: {
         schemaVersion: 2,

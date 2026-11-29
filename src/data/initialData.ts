@@ -241,6 +241,7 @@ export function createInitialAppState(todayStr: string = getTodayDateStr()): Pla
         recorder: '妈妈',
       },
     ],
+    medications: [],
     checklist: [
       {
         id: 'chk-1',

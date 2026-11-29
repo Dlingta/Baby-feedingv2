@@ -6,6 +6,7 @@ import {
   FeedingRecord,
   GrowthRecord,
   IllnessRecord,
+  MedicationRecord,
   ModuleTab,
   PlanetAppState,
   ScreenCode,
@@ -102,22 +103,30 @@ export default function App() {
               './assets/aistudio/____f8d9ecf9.png',
               './assets/aistudio/___f4298ab8.png',
             ]);
-            parsed.diaries = parsed.diaries.map((d) => {
-              const normalizedPhotos = Array.isArray(d.photos)
-                ? d.photos.map(normalizeAssetPath)
-                : d.photos;
-              const fresh = freshInit.diaries.find((init) => init.id === d.id);
-              if (!fresh) return { ...d, photos: normalizedPhotos };
-              if (normalizedPhotos?.[0] && legacyPaths.has(normalizedPhotos[0])) {
-                return fresh;
-              }
-              return {
-                ...d,
-                photos: normalizedPhotos,
-                date: isLegacyDate(d.date) ? fresh.date : d.date,
-                reflection: d.reflection || fresh.reflection,
-              };
-            });
+            parsed.diaries = parsed.diaries
+              .map((d) => {
+                const normalizedPhotos = Array.isArray(d.photos)
+                  ? d.photos.map(normalizeAssetPath)
+                  : d.photos;
+                const fresh = freshInit.diaries.find((init) => init.id === d.id);
+                if (!fresh) return { ...d, photos: normalizedPhotos };
+                if (normalizedPhotos?.[0] && legacyPaths.has(normalizedPhotos[0])) {
+                  return fresh;
+                }
+                return {
+                  ...d,
+                  photos: normalizedPhotos,
+                  date: isLegacyDate(d.date) ? fresh.date : d.date,
+                  reflection: d.reflection || fresh.reflection,
+                };
+              })
+              .sort((a, b) => {
+                const dateCmp = b.date.localeCompare(a.date);
+                if (dateCmp !== 0) return dateCmp;
+                const tsB = b.updatedAt ? Date.parse(b.updatedAt) || 0 : 0;
+                const tsA = a.updatedAt ? Date.parse(a.updatedAt) || 0 : 0;
+                return tsB - tsA || b.id.localeCompare(a.id);
+              });
           }
 
           // 若本地缓存仍是旧版默认喂养数据（未包含营养品示例），平滑补充最新默认示例
@@ -180,6 +189,9 @@ export default function App() {
             return v;
           });
           parsed.vaccines = mergeWithClinicVaccineCatalog(migratedVaccines, getTodayDateStr());
+          if (!Array.isArray(parsed.medications)) {
+            parsed.medications = [];
+          }
 
           return parsed;
         }
@@ -498,6 +510,9 @@ export default function App() {
     if (tab === 'health' && healthMode === 'vaccine_sheet') {
       setHealthMode('vaccine');
     }
+    if (tab === 'health' && healthMode === 'medication_form') {
+      setHealthMode('medication');
+    }
   };
 
   const stampMeta = (
@@ -535,9 +550,16 @@ export default function App() {
     const stamped: DiaryEntry = { ...entry, updatedAt: new Date().toISOString() };
     setState((prev) => {
       const exists = prev.diaries.some((d) => d.id === stamped.id);
-      const nextDiaries = exists
+      const merged = exists
         ? prev.diaries.map((d) => (d.id === stamped.id ? stamped : d))
         : [stamped, ...prev.diaries];
+      const nextDiaries = [...merged].sort((a, b) => {
+        const dateCmp = b.date.localeCompare(a.date);
+        if (dateCmp !== 0) return dateCmp;
+        const tsB = b.updatedAt ? Date.parse(b.updatedAt) || 0 : 0;
+        const tsA = a.updatedAt ? Date.parse(a.updatedAt) || 0 : 0;
+        return tsB - tsA || b.id.localeCompare(a.id);
+      });
       return { ...prev, diaries: nextDiaries, syncMeta: stampMeta(prev) };
     });
   };
@@ -705,11 +727,15 @@ export default function App() {
     };
     setState((prev) => {
       const exists = prev.illnesses.some((item) => item.id === stamped.id);
+      const merged = exists
+        ? prev.illnesses.map((item) => (item.id === stamped.id ? stamped : item))
+        : [stamped, ...prev.illnesses];
+      const sorted = [...merged].sort(
+        (a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time)
+      );
       return {
         ...prev,
-        illnesses: exists
-          ? prev.illnesses.map((item) => (item.id === stamped.id ? stamped : item))
-          : [stamped, ...prev.illnesses],
+        illnesses: sorted,
         syncMeta: stampMeta(prev),
       };
     });
@@ -732,6 +758,41 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       illnesses: prev.illnesses.filter((i) => i.id !== id),
+      syncMeta: stampMeta(prev, id),
+    }));
+  };
+
+  const handleSaveMedication = (record: MedicationRecord) => {
+    hapticSuccess();
+    const stamped: MedicationRecord = {
+      ...record,
+      recorder: record.recorder || currentRecorder,
+      updatedAt: new Date().toISOString(),
+    };
+    setState((prev) => {
+      const currentList = prev.medications || [];
+      const exists = currentList.some((item) => item.id === stamped.id);
+      const merged = exists
+        ? currentList.map((item) => (item.id === stamped.id ? stamped : item))
+        : [stamped, ...currentList];
+      const sorted = [...merged].sort(
+        (a, b) =>
+          b.date.localeCompare(a.date) ||
+          (b.updatedAt || '').localeCompare(a.updatedAt || '')
+      );
+      return {
+        ...prev,
+        medications: sorted,
+        syncMeta: stampMeta(prev),
+      };
+    });
+  };
+
+  const handleDeleteMedication = (id: string) => {
+    hapticTap();
+    setState((prev) => ({
+      ...prev,
+      medications: (prev.medications || []).filter((m) => m.id !== id),
       syncMeta: stampMeta(prev, id),
     }));
   };
@@ -917,6 +978,8 @@ export default function App() {
                 onAddIllness={handleAddIllness}
                 onToggleIllnessHandled={handleToggleIllnessHandled}
                 onDeleteIllness={handleDeleteIllness}
+                onSaveMedication={handleSaveMedication}
+                onDeleteMedication={handleDeleteMedication}
               />
             )}
 
@@ -947,7 +1010,10 @@ export default function App() {
             (activeTab === 'diary' && (diaryMode === 'detail' || diaryMode === 'form')) ||
             (activeTab === 'feeding' && feedingMode === 'form') ||
             (activeTab === 'growth' && growthMode === 'entry') ||
-            (activeTab === 'health' && (healthMode === 'vaccine_sheet' || healthMode === 'illness_form'))
+            (activeTab === 'health' &&
+              (healthMode === 'vaccine_sheet' ||
+                healthMode === 'illness_form' ||
+                healthMode === 'medication_form'))
           ) && (
             <BottomNav
               activeTab={activeTab}
