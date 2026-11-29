@@ -42,6 +42,7 @@ interface SettingsScreenProps {
   supabaseConfigured: boolean;
   isSyncingSupabase: boolean;
   supabaseLastSyncedAt: string | null;
+  supabaseLastSyncSummary: string | null;
   supabaseRealtimeConnected: boolean;
   onChangeFamilyCode: (nextCode: string) => Promise<string>;
   onManualSupabaseSync: () => Promise<string>;
@@ -71,6 +72,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   supabaseConfigured,
   isSyncingSupabase,
   supabaseLastSyncedAt,
+  supabaseLastSyncSummary,
   supabaseRealtimeConnected,
   onChangeFamilyCode,
   onManualSupabaseSync,
@@ -428,7 +430,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 <span>多手机云端同步（家庭暗号）</span>
               </h2>
               <p className="mt-0.5 typo-meta text-[#6e6052]">
-                两台手机输入同一个家庭暗号，新增、修改或删除记录都会自动同步到云端
+                自动识别增量变动并双向智能合并（老照片免重传，只同步新记录与新照片）
               </p>
             </div>
           </div>
@@ -446,9 +448,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 {formattedSupabaseSyncTime
                   ? `最近同步：${formattedSupabaseSyncTime}`
                   : familyCode
-                  ? '已监听家人变更，也可手动点击拉取或上传'
+                  ? '已开启增量合并同步，两台手机互不覆盖'
                   : '在下方输入暗号后即可开启跨手机同步'}
               </div>
+              {supabaseLastSyncSummary && (
+                <div className="mt-0.5 text-[11px] font-medium text-[#556b4e]">
+                  {supabaseLastSyncSummary}
+                </div>
+              )}
               {!supabaseConfigured && (
                 <div className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50/95 px-2 py-1 font-typewriter text-[10.5px] text-amber-900">
                   URL是否为空: {String(supabaseEnvDiagnostics.isUrlEmpty)} ｜ KEY是否为空:{' '}
@@ -464,7 +471,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-b from-[#ffe25e] via-[#facc34] to-[#f1a819] px-2.5 py-2 text-xs font-bold text-[#241b09] shadow-xs transition-transform active:scale-95 disabled:opacity-55"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${isSyncingSupabase ? 'animate-spin' : ''}`} />
-                <span>{isSyncingSupabase ? '同步中…' : '从云端刷新'}</span>
+                <span>{isSyncingSupabase ? '同步中…' : '智能增量同步'}</span>
               </button>
               <button
                 type="button"

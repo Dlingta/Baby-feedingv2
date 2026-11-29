@@ -38,8 +38,10 @@ import {
 } from './native/iosBridge';
 import { mergePlanetStates } from './utils/stateMerge';
 import {
+  computeStateDiff,
   getStoredFamilyCode,
   getSupabaseEnvDiagnostics,
+  hydrateRemotePayload,
   isSupabaseConfigured,
   normalizeFamilyCode,
   pullFamilySync,
@@ -296,11 +298,13 @@ export default function App() {
   const [familyCodeError, setFamilyCodeError] = useState<string | null>(null);
   const [isSyncingSupabase, setIsSyncingSupabase] = useState(false);
   const [supabaseLastSyncedAt, setSupabaseLastSyncedAt] = useState<string | null>(null);
+  const [supabaseLastSyncSummary, setSupabaseLastSyncSummary] = useState<string | null>(null);
   const [supabaseRealtimeConnected, setSupabaseRealtimeConnected] = useState(false);
   const [supabaseToast, setSupabaseToast] = useState<string | null>(null);
   const suppressNextSupabasePushRef = useRef(false);
   const initialPullDoneForCodeRef = useRef<string | null>(null);
   const lastPushedUpdatedAtRef = useRef<string | null>(null);
+  const lastSyncedStateRef = useRef<PlanetAppState | null>(null);
   const syncEpochRef = useRef(0);
   const hasPendingLocalPushRef = useRef(false);
   const supabaseToastTimerRef = useRef<number | null>(null);
@@ -456,7 +460,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [state, currentRecorder]);
 
-  // Supabase：页面打开 / 切换暗号时拉取最新云端数据，并开启 Realtime 实时监听 + 切回前台自动刷新
+  // Supabase：页面打开 / 切换暗号时增量拉取云端数据，并开启 Realtime 实时监听 + 切回前台智能合并
   useEffect(() => {
     if (!familyCode || !supabaseConfigured) {
       setSupabaseRealtimeConnected(false);
@@ -473,7 +477,11 @@ export default function App() {
       return Number.isFinite(remoteMs) && Number.isFinite(localMs) && remoteMs <= localMs;
     };
 
-    const pullLatest = async (opts: { pushIfEmpty: boolean; showSyncing: boolean }) => {
+    const pullLatest = async (opts: {
+      pushIfEmpty: boolean;
+      showSyncing: boolean;
+      isInitialAttach: boolean;
+    }) => {
       // 若本机有尚未完成上传的新修改/刚恢复的备份，跳过自动拉取避免覆盖
       if (!opts.pushIfEmpty && hasPendingLocalPushRef.current) {
         return;
@@ -481,7 +489,7 @@ export default function App() {
       const startEpoch = syncEpochRef.current;
       if (opts.showSyncing) setIsSyncingSupabase(true);
       try {
-        const pulled = await pullFamilySync(familyCode);
+        const pulled = await pullFamilySync(familyCode, stateRef.current);
         if (cancelled) return;
         // 如果在拉取期间用户进行了导入备份或编辑操作，丢弃此次过期的拉取结果
         if (syncEpochRef.current !== startEpoch || hasPendingLocalPushRef.current) {
@@ -489,19 +497,45 @@ export default function App() {
           return;
         }
         if (pulled.found && pulled.data) {
+          const remoteHydrated = hydrateRemoteState(pulled.data);
           if (!isRemoteOlderThanLastPush(pulled.updatedAt)) {
-            suppressNextSupabasePushRef.current = true;
-            setState(hydrateRemoteState(pulled.data));
+            const nextState = opts.isInitialAttach
+              ? remoteHydrated
+              : mergePlanetStates(stateRef.current, remoteHydrated).state;
+            const diff = computeStateDiff(stateRef.current, nextState);
+            if (diff.hasChanges) {
+              suppressNextSupabasePushRef.current = true;
+              stateRef.current = nextState;
+              setState(nextState);
+              setSupabaseLastSyncSummary(
+                `增量拉取：${diff.summaryText}${
+                  pulled.downloadedPhotoCount > 0 ? `（新图 ${pulled.downloadedPhotoCount} 张）` : ''
+                }`
+              );
+            }
+            lastSyncedStateRef.current = nextState;
+          } else {
+            lastSyncedStateRef.current = stateRef.current;
           }
           setSupabaseLastSyncedAt(pulled.updatedAt || new Date().toISOString());
           initialPullDoneForCodeRef.current = familyCode;
         } else if (opts.pushIfEmpty) {
           const stamp = new Date().toISOString();
           lastPushedUpdatedAtRef.current = stamp;
-          await pushFamilySync(familyCode, stateRef.current, stamp);
+          const res = await pushFamilySync(familyCode, stateRef.current, stamp);
           if (cancelled) return;
+          const synced = res.optimizedState || stateRef.current;
+          if (res.optimizedState) {
+            suppressNextSupabasePushRef.current = true;
+            stateRef.current = res.optimizedState;
+            setState(res.optimizedState);
+          }
+          lastSyncedStateRef.current = synced;
           hasPendingLocalPushRef.current = false;
           setSupabaseLastSyncedAt(stamp);
+          setSupabaseLastSyncSummary(
+            `已初始化同步（文本 ${res.corePayloadKb}KB，新图 ${res.uploadedPhotoCount} 张）`
+          );
           initialPullDoneForCodeRef.current = familyCode;
         } else {
           initialPullDoneForCodeRef.current = familyCode;
@@ -516,7 +550,7 @@ export default function App() {
     };
 
     if (initialPullDoneForCodeRef.current !== familyCode) {
-      void pullLatest({ pushIfEmpty: true, showSyncing: true });
+      void pullLatest({ pushIfEmpty: true, showSyncing: true, isInitialAttach: true });
     }
 
     const unsubscribeRealtime = subscribeFamilySync(familyCode, {
@@ -525,10 +559,29 @@ export default function App() {
         if (hasPendingLocalPushRef.current || isRemoteOlderThanLastPush(updatedAt)) {
           return;
         }
-        suppressNextSupabasePushRef.current = true;
-        setState(hydrateRemoteState(data));
-        setSupabaseLastSyncedAt(updatedAt || new Date().toISOString());
-        showSupabaseToast('已实时同步家人的最新记录');
+        const startEpoch = syncEpochRef.current;
+        void hydrateRemotePayload(familyCode, data, stateRef.current)
+          .then(({ data: hydratedData, downloadedPhotoCount }) => {
+            if (cancelled || syncEpochRef.current !== startEpoch || hasPendingLocalPushRef.current) {
+              return;
+            }
+            const remoteHydrated = hydrateRemoteState(hydratedData);
+            const merged = mergePlanetStates(stateRef.current, remoteHydrated);
+            const diff = computeStateDiff(stateRef.current, merged.state);
+            if (!diff.hasChanges) return;
+
+            suppressNextSupabasePushRef.current = true;
+            stateRef.current = merged.state;
+            lastSyncedStateRef.current = merged.state;
+            setState(merged.state);
+            setSupabaseLastSyncedAt(updatedAt || new Date().toISOString());
+            const summary = `家人更新：${diff.summaryText}${
+              downloadedPhotoCount > 0 ? `（新图 ${downloadedPhotoCount} 张）` : ''
+            }`;
+            setSupabaseLastSyncSummary(summary);
+            showSupabaseToast(`已实时合并${summary}`);
+          })
+          .catch(() => {});
       },
       onStatusChange: (connected) => {
         if (!cancelled) setSupabaseRealtimeConnected(connected);
@@ -537,7 +590,7 @@ export default function App() {
 
     const handleVisible = () => {
       if (document.visibilityState === 'visible') {
-        void pullLatest({ pushIfEmpty: false, showSyncing: false });
+        void pullLatest({ pushIfEmpty: false, showSyncing: false, isInitialAttach: false });
       }
     };
     document.addEventListener('visibilitychange', handleVisible);
@@ -549,12 +602,17 @@ export default function App() {
     };
   }, [familyCode, supabaseConfigured]);
 
-  // Supabase：每次新增、修改或删除记录时，防抖自动 upsert 完整数据回 family_sync 表
+  // Supabase：每次本地变动时仅比对增量，跳过无变化同步、跳过历史老照片，只上传新变更与新图片
   useEffect(() => {
     if (!familyCode || !supabaseConfigured) return;
     if (initialPullDoneForCodeRef.current !== familyCode) return;
     if (suppressNextSupabasePushRef.current) {
       suppressNextSupabasePushRef.current = false;
+      return;
+    }
+
+    const diff = computeStateDiff(lastSyncedStateRef.current, stateRef.current);
+    if (!diff.hasChanges) {
       return;
     }
 
@@ -564,15 +622,27 @@ export default function App() {
     const timer = window.setTimeout(() => {
       const stamp = new Date().toISOString();
       lastPushedUpdatedAtRef.current = stamp;
-      void pushFamilySync(familyCode, stateRef.current, stamp)
+      const currentSnapshot = stateRef.current;
+      void pushFamilySync(familyCode, currentSnapshot, stamp)
         .then((res) => {
           hasPendingLocalPushRef.current = false;
+          const syncedState = res.optimizedState || currentSnapshot;
           if (res.optimizedState) {
             suppressNextSupabasePushRef.current = true;
             stateRef.current = res.optimizedState;
             setState(res.optimizedState);
           }
+          lastSyncedStateRef.current = syncedState;
           setSupabaseLastSyncedAt(res.updatedAt);
+          const photoHint =
+            res.uploadedPhotoCount > 0
+              ? `，新图 ${res.uploadedPhotoCount} 张`
+              : res.skippedPhotoCount > 0
+              ? `，${res.skippedPhotoCount} 张老图免重传`
+              : '';
+          setSupabaseLastSyncSummary(
+            `轻量同步：${diff.summaryText}${photoHint}（${res.corePayloadKb}KB）`
+          );
         })
         .catch((err) => {
           const msg = err instanceof Error ? err.message : '自动同步到云端失败';
@@ -1008,14 +1078,19 @@ export default function App() {
       const stamp = new Date().toISOString();
       lastPushedUpdatedAtRef.current = stamp;
       const res = await pushFamilySync(familyCode, nextState, stamp);
+      const synced = res.optimizedState || nextState;
       if (res.optimizedState) {
         suppressNextSupabasePushRef.current = true;
         stateRef.current = res.optimizedState;
         setState(res.optimizedState);
       }
+      lastSyncedStateRef.current = synced;
       initialPullDoneForCodeRef.current = familyCode;
       hasPendingLocalPushRef.current = false;
       setSupabaseLastSyncedAt(stamp);
+      setSupabaseLastSyncSummary(
+        `已上传同步（新图 ${res.uploadedPhotoCount} 张，跳过老图 ${res.skippedPhotoCount} 张，文本 ${res.corePayloadKb}KB）`
+      );
       showSupabaseToast(successToast);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '同步到云端失败';
@@ -1135,13 +1210,21 @@ export default function App() {
         return msg;
       }
 
-      const pulled = await pullFamilySync(code);
+      const pulled = await pullFamilySync(code, stateRef.current);
       saveStoredFamilyCode(code);
       if (pulled.found && pulled.data) {
+        const remoteHydrated = hydrateRemoteState(pulled.data);
         suppressNextSupabasePushRef.current = true;
         initialPullDoneForCodeRef.current = code;
-        setState(hydrateRemoteState(pulled.data));
+        stateRef.current = remoteHydrated;
+        lastSyncedStateRef.current = remoteHydrated;
+        setState(remoteHydrated);
         setSupabaseLastSyncedAt(pulled.updatedAt || new Date().toISOString());
+        setSupabaseLastSyncSummary(
+          `已连接并增量加载${
+            pulled.downloadedPhotoCount > 0 ? `（新图 ${pulled.downloadedPhotoCount} 张）` : ''
+          }`
+        );
         setFamilyCode(code);
         setShowFamilyCodeModal(false);
         const msg = `已连接家庭暗号「${code}」，并拉取云端最新记录`;
@@ -1151,9 +1234,19 @@ export default function App() {
 
       const stamp = new Date().toISOString();
       lastPushedUpdatedAtRef.current = stamp;
-      await pushFamilySync(code, stateRef.current, stamp);
+      const res = await pushFamilySync(code, stateRef.current, stamp);
+      const synced = res.optimizedState || stateRef.current;
+      if (res.optimizedState) {
+        suppressNextSupabasePushRef.current = true;
+        stateRef.current = res.optimizedState;
+        setState(res.optimizedState);
+      }
+      lastSyncedStateRef.current = synced;
       initialPullDoneForCodeRef.current = code;
       setSupabaseLastSyncedAt(stamp);
+      setSupabaseLastSyncSummary(
+        `已创建家庭云空间（文本 ${res.corePayloadKb}KB，新图 ${res.uploadedPhotoCount} 张）`
+      );
       setFamilyCode(code);
       setShowFamilyCodeModal(false);
       const msg = `已创建家庭云空间「${code}」，当前记录已上传同步`;
@@ -1169,7 +1262,7 @@ export default function App() {
     }
   };
 
-  // 手动点击「同步刷新」：若本机有未上传的新修改先上传，否则拉取最新云端数据覆盖本地
+  // 手动点击「智能增量同步」：双向按记录 ID 与时间戳无损合并（不盲目覆盖，仅传新变动与新照片）
   const handleManualSupabaseSync = async (): Promise<string> => {
     if (!familyCode) {
       setShowFamilyCodeModal(true);
@@ -1184,45 +1277,85 @@ export default function App() {
 
     setIsSyncingSupabase(true);
     try {
-      // 如果本机存在尚未同步到云端的新改动（例如刚恢复的备份），先上传以免被云端旧数据覆盖
-      if (hasPendingLocalPushRef.current) {
-        const stamp = new Date().toISOString();
-        lastPushedUpdatedAtRef.current = stamp;
-        await pushFamilySync(familyCode, stateRef.current, stamp);
-        initialPullDoneForCodeRef.current = familyCode;
-        hasPendingLocalPushRef.current = false;
-        setSupabaseLastSyncedAt(stamp);
-        const msg = `已将本机最新记录上传同步至「${familyCode}」`;
-        showSupabaseToast(msg);
-        return msg;
-      }
-
       const startEpoch = syncEpochRef.current;
-      const pulled = await pullFamilySync(familyCode);
+      const pulled = await pullFamilySync(familyCode, stateRef.current);
       if (syncEpochRef.current !== startEpoch) {
         return '检测到本机刚发生更新，已保留本机最新数据';
       }
+
       if (pulled.found && pulled.data) {
-        suppressNextSupabasePushRef.current = true;
+        const remoteHydrated = hydrateRemoteState(pulled.data);
+        const merged = mergePlanetStates(stateRef.current, remoteHydrated);
+        const localDiffFromMerged = computeStateDiff(stateRef.current, merged.state);
+        const cloudDiffFromMerged = computeStateDiff(remoteHydrated, merged.state);
+
+        if (localDiffFromMerged.hasChanges) {
+          suppressNextSupabasePushRef.current = true;
+          stateRef.current = merged.state;
+          setState(merged.state);
+        }
+
+        // 若本机也有云端尚未收录的新记录，轻量回传增量差异，保证两台手机完全对齐且互不覆盖
+        if (cloudDiffFromMerged.hasChanges || hasPendingLocalPushRef.current) {
+          const stamp = new Date().toISOString();
+          lastPushedUpdatedAtRef.current = stamp;
+          const res = await pushFamilySync(familyCode, merged.state, stamp);
+          const synced = res.optimizedState || merged.state;
+          if (res.optimizedState) {
+            suppressNextSupabasePushRef.current = true;
+            stateRef.current = res.optimizedState;
+            setState(res.optimizedState);
+          }
+          lastSyncedStateRef.current = synced;
+          initialPullDoneForCodeRef.current = familyCode;
+          hasPendingLocalPushRef.current = false;
+          setSupabaseLastSyncedAt(stamp);
+          const summary = `双向增量合并完成：上传 ${cloudDiffFromMerged.summaryText}${
+            res.uploadedPhotoCount > 0 ? `，新图 ${res.uploadedPhotoCount} 张` : ''
+          }（${res.corePayloadKb}KB）`;
+          setSupabaseLastSyncSummary(summary);
+          showSupabaseToast(summary);
+          return summary;
+        }
+
+        lastSyncedStateRef.current = merged.state;
         initialPullDoneForCodeRef.current = familyCode;
-        setState(hydrateRemoteState(pulled.data));
         setSupabaseLastSyncedAt(pulled.updatedAt || new Date().toISOString());
-        const msg = `已从云端刷新「${familyCode}」的最新数据`;
+
+        if (localDiffFromMerged.hasChanges) {
+          const summary = `增量同步完成：已合并 ${localDiffFromMerged.summaryText}${
+            pulled.downloadedPhotoCount > 0 ? `（新图 ${pulled.downloadedPhotoCount} 张）` : ''
+          }`;
+          setSupabaseLastSyncSummary(summary);
+          showSupabaseToast(summary);
+          return summary;
+        }
+
+        const msg = '两边数据已是最新一致，无需传输';
+        setSupabaseLastSyncSummary('数据已是最新一致（0 变更）');
         showSupabaseToast(msg);
         return msg;
       }
 
       const stamp = new Date().toISOString();
       lastPushedUpdatedAtRef.current = stamp;
-      await pushFamilySync(familyCode, stateRef.current, stamp);
+      const res = await pushFamilySync(familyCode, stateRef.current, stamp);
+      const synced = res.optimizedState || stateRef.current;
+      if (res.optimizedState) {
+        suppressNextSupabasePushRef.current = true;
+        stateRef.current = res.optimizedState;
+        setState(res.optimizedState);
+      }
+      lastSyncedStateRef.current = synced;
       initialPullDoneForCodeRef.current = familyCode;
       hasPendingLocalPushRef.current = false;
       setSupabaseLastSyncedAt(stamp);
-      const msg = `云端暂无记录，已将当前数据上传至「${familyCode}」`;
+      const msg = `云端暂无记录，已上传当前数据（文本 ${res.corePayloadKb}KB，新图 ${res.uploadedPhotoCount} 张）`;
+      setSupabaseLastSyncSummary(msg);
       showSupabaseToast(msg);
       return msg;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '同步刷新失败，请检查网络后重试';
+      const msg = err instanceof Error ? err.message : '增量同步失败，请检查网络后重试';
       showSupabaseToast(msg);
       throw new Error(msg);
     } finally {
@@ -1230,7 +1363,7 @@ export default function App() {
     }
   };
 
-  // 手动强制将当前手机数据上传覆盖云端（用于解冻本地备份后主动同步给其他手机）
+  // 手动强制将当前手机数据上传覆盖云端（用于解冻本地备份后主动同步给其他手机，历史照片自动免重传）
   const handleForcePushToSupabase = async (): Promise<string> => {
     if (!familyCode) {
       setShowFamilyCodeModal(true);
@@ -1249,15 +1382,18 @@ export default function App() {
       const stamp = new Date().toISOString();
       lastPushedUpdatedAtRef.current = stamp;
       const res = await pushFamilySync(familyCode, stateRef.current, stamp);
+      const synced = res.optimizedState || stateRef.current;
       if (res.optimizedState) {
         suppressNextSupabasePushRef.current = true;
         stateRef.current = res.optimizedState;
         setState(res.optimizedState);
       }
+      lastSyncedStateRef.current = synced;
       initialPullDoneForCodeRef.current = familyCode;
       hasPendingLocalPushRef.current = false;
       setSupabaseLastSyncedAt(stamp);
-      const msg = `已将本机全部记录上传覆盖至云端「${familyCode}」`;
+      const msg = `已覆盖同步至云端（新图 ${res.uploadedPhotoCount} 张，${res.skippedPhotoCount} 张老图免重传，文本 ${res.corePayloadKb}KB）`;
+      setSupabaseLastSyncSummary(msg);
       showSupabaseToast(msg);
       return msg;
     } catch (err) {
@@ -1412,6 +1548,7 @@ export default function App() {
                 supabaseConfigured={supabaseConfigured}
                 isSyncingSupabase={isSyncingSupabase}
                 supabaseLastSyncedAt={supabaseLastSyncedAt}
+                supabaseLastSyncSummary={supabaseLastSyncSummary}
                 supabaseRealtimeConnected={supabaseRealtimeConnected}
                 onChangeFamilyCode={handleChangeFamilyCode}
                 onManualSupabaseSync={handleManualSupabaseSync}
