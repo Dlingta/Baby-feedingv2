@@ -14,7 +14,23 @@ const supabaseAnonKey = sanitizeEnvValue(import.meta.env.VITE_SUPABASE_ANON_KEY)
 
 let cachedClient: SupabaseClient | null = null;
 
-export const isSupabaseConfigured = (): boolean => Boolean(supabaseUrl && supabaseAnonKey);
+export interface SupabaseEnvDiagnostics {
+  isUrlEmpty: boolean;
+  isKeyEmpty: boolean;
+  configured: boolean;
+}
+
+export const getSupabaseEnvDiagnostics = (): SupabaseEnvDiagnostics => {
+  const isUrlEmpty = supabaseUrl.length === 0;
+  const isKeyEmpty = supabaseAnonKey.length === 0;
+  return {
+    isUrlEmpty,
+    isKeyEmpty,
+    configured: !isUrlEmpty && !isKeyEmpty,
+  };
+};
+
+export const isSupabaseConfigured = (): boolean => getSupabaseEnvDiagnostics().configured;
 
 export const getSupabaseClient = (): SupabaseClient | null => {
   if (!isSupabaseConfigured()) return null;

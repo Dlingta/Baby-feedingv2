@@ -29,6 +29,7 @@ import {
   hapticTap,
   isNativeIOSApp,
 } from '../native/iosBridge';
+import { getSupabaseEnvDiagnostics } from '../lib/supabaseSync';
 
 interface SettingsScreenProps {
   state: PlanetAppState;
@@ -355,6 +356,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       })
     : null;
 
+  const supabaseEnvDiagnostics = getSupabaseEnvDiagnostics();
+
   const supabaseStatusBadge = (() => {
     if (!supabaseConfigured) {
       return {
@@ -429,6 +432,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   ? '已监听家人变更，也可手动点击刷新'
                   : '在下方输入暗号后即可开启跨手机同步'}
               </div>
+              {!supabaseConfigured && (
+                <div className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50/95 px-2 py-1 font-typewriter text-[10.5px] text-amber-900">
+                  URL是否为空: {String(supabaseEnvDiagnostics.isUrlEmpty)} ｜ KEY是否为空:{' '}
+                  {String(supabaseEnvDiagnostics.isKeyEmpty)}
+                </div>
+              )}
             </div>
             <button
               type="button"

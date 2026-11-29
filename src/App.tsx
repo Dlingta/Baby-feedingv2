@@ -39,6 +39,7 @@ import {
 import { mergePlanetStates } from './utils/stateMerge';
 import {
   getStoredFamilyCode,
+  getSupabaseEnvDiagnostics,
   isSupabaseConfigured,
   normalizeFamilyCode,
   pullFamilySync,
@@ -1047,7 +1048,8 @@ export default function App() {
         saveStoredFamilyCode(code);
         setFamilyCode(code);
         setShowFamilyCodeModal(false);
-        const msg = `已保存家庭暗号「${code}」，配置 Supabase 环境变量后将自动同步`;
+        const diag = getSupabaseEnvDiagnostics();
+        const msg = `已保存暗号「${code}」，未检测到云端配置（URL是否为空:${diag.isUrlEmpty}，KEY是否为空:${diag.isKeyEmpty}）`;
         showSupabaseToast(msg);
         return msg;
       }
@@ -1093,8 +1095,9 @@ export default function App() {
       return '请先输入家庭暗号开启云端同步';
     }
     if (!supabaseConfigured) {
-      const msg = '尚未配置 Supabase 环境变量，请在部署环境中设置 VITE_SUPABASE_URL 与 VITE_SUPABASE_ANON_KEY';
-      showSupabaseToast('待配置 Supabase 环境变量');
+      const diag = getSupabaseEnvDiagnostics();
+      const msg = `待配置环境变量（URL是否为空:${diag.isUrlEmpty}，KEY是否为空:${diag.isKeyEmpty}）`;
+      showSupabaseToast(msg);
       return msg;
     }
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Cloud, KeyRound, Sparkles, X } from 'lucide-react';
+import { getSupabaseEnvDiagnostics } from '../lib/supabaseSync';
 
 interface FamilyCodeModalProps {
   open: boolean;
@@ -24,6 +25,7 @@ export const FamilyCodeModal: React.FC<FamilyCodeModalProps> = ({
 }) => {
   const [code, setCode] = useState(initialCode);
   const [localError, setLocalError] = useState<string | null>(null);
+  const envDiagnostics = getSupabaseEnvDiagnostics();
 
   useEffect(() => {
     if (open) {
@@ -114,12 +116,18 @@ export const FamilyCodeModal: React.FC<FamilyCodeModalProps> = ({
           )}
 
           {!supabaseConfigured && (
-            <p className="flex items-start gap-1.5 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
-              <Cloud className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
-              <span>
-                检测到当前尚未配置云端环境变量，暗号将先保存在本机，配置好 Supabase 后会自动连接同步。
-              </span>
-            </p>
+            <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11px] leading-relaxed text-amber-900 space-y-1">
+              <p className="flex items-start gap-1.5">
+                <Cloud className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                <span>
+                  检测到当前尚未配置云端环境变量，暗号将先保存在本机，配置好 Supabase 后会自动连接同步。
+                </span>
+              </p>
+              <p className="font-typewriter text-[10.5px] text-amber-800 pl-5">
+                URL是否为空: {String(envDiagnostics.isUrlEmpty)} ｜ KEY是否为空:{' '}
+                {String(envDiagnostics.isKeyEmpty)}
+              </p>
+            </div>
           )}
 
           <button
