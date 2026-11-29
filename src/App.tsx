@@ -567,6 +567,11 @@ export default function App() {
       void pushFamilySync(familyCode, stateRef.current, stamp)
         .then((res) => {
           hasPendingLocalPushRef.current = false;
+          if (res.optimizedState) {
+            suppressNextSupabasePushRef.current = true;
+            stateRef.current = res.optimizedState;
+            setState(res.optimizedState);
+          }
           setSupabaseLastSyncedAt(res.updatedAt);
         })
         .catch((err) => {
@@ -1002,7 +1007,12 @@ export default function App() {
     try {
       const stamp = new Date().toISOString();
       lastPushedUpdatedAtRef.current = stamp;
-      await pushFamilySync(familyCode, nextState, stamp);
+      const res = await pushFamilySync(familyCode, nextState, stamp);
+      if (res.optimizedState) {
+        suppressNextSupabasePushRef.current = true;
+        stateRef.current = res.optimizedState;
+        setState(res.optimizedState);
+      }
       initialPullDoneForCodeRef.current = familyCode;
       hasPendingLocalPushRef.current = false;
       setSupabaseLastSyncedAt(stamp);
@@ -1238,7 +1248,12 @@ export default function App() {
     try {
       const stamp = new Date().toISOString();
       lastPushedUpdatedAtRef.current = stamp;
-      await pushFamilySync(familyCode, stateRef.current, stamp);
+      const res = await pushFamilySync(familyCode, stateRef.current, stamp);
+      if (res.optimizedState) {
+        suppressNextSupabasePushRef.current = true;
+        stateRef.current = res.optimizedState;
+        setState(res.optimizedState);
+      }
       initialPullDoneForCodeRef.current = familyCode;
       hasPendingLocalPushRef.current = false;
       setSupabaseLastSyncedAt(stamp);

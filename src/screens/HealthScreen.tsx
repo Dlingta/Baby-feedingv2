@@ -30,6 +30,7 @@ import {
 } from '../types/planet';
 import { getCurrentTimeStr, getTodayDateStr, shiftDateStr } from '../data/initialData';
 import { CLINIC_VACCINE_TIPS } from '../data/vaccineCatalog';
+import { compressImageFile } from '../utils/imageCompress';
 import { AssetSlot } from '../components/Illustrations';
 import {
   CosmicModuleHeader,
@@ -448,13 +449,11 @@ export const HealthScreen: React.FC<HealthScreenProps> = ({
     if (files.length === 0) return;
     const remainingSlots = Math.max(0, 4 - casePhotos.length);
     files.slice(0, remainingSlots).forEach((file) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setCasePhotos((prev) => (prev.length < 4 ? [...prev, reader.result as string] : prev));
-        }
-      };
-      reader.readAsDataURL(file);
+      void compressImageFile(file)
+        .then((compressedUrl) => {
+          setCasePhotos((prev) => (prev.length < 4 ? [...prev, compressedUrl] : prev));
+        })
+        .catch(() => {});
     });
     e.target.value = '';
   };

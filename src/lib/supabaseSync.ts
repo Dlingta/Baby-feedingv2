@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { PlanetAppState } from '../types/planet';
+import { compressPlanetStatePhotos } from '../utils/imageCompress';
 
 export const FAMILY_CODE_STORAGE_KEY = 'planet_family_code_v1';
 const TABLE_NAME = 'family_sync';
@@ -137,6 +138,9 @@ const formatSupabaseError = (rawMessage: string | undefined, fallback: string): 
   if (/invalid api key|invalid jwt|apikey/i.test(msg)) {
     return 'VITE_SUPABASE_ANON_KEY 无效，请核对 Supabase 的 Publishable / anon Key';
   }
+  if (/statement timeout/i.test(msg)) {
+    return '云端写入超时（通常是日记/病历照片原图体积过大导致），正在自动压缩图片后重试；若仍超时请减少单篇高清大图数量';
+  }
   return msg;
 };
 
@@ -172,7 +176,7 @@ export const pushFamilySync = async (
   familyCode: string,
   state: PlanetAppState,
   updatedAt?: string
-): Promise<{ updatedAt: string }> => {
+): Promise<{ updatedAt: string; optimizedState?: PlanetAppState }> => {
   const client = getSupabaseClient();
   const code = normalizeFamilyCode(familyCode);
   const stamp = updatedAt || new Date().toISOString();
@@ -181,10 +185,13 @@ export const pushFamilySync = async (
     return { updatedAt: stamp };
   }
 
+  // 自动压缩大体积 base64 照片，防止超过 Supabase 默认 3 秒 statement_timeout
+  const { state: payloadState, compressed } = await compressPlanetStatePhotos(state);
+
   const { error } = await client.from(TABLE_NAME).upsert(
     {
       family_code: code,
-      data: state,
+      data: payloadState,
       updated_at: stamp,
     },
     { onConflict: 'family_code' }
@@ -194,7 +201,10 @@ export const pushFamilySync = async (
     throw new Error(formatSupabaseError(error.message, '同步到云端失败'));
   }
 
-  return { updatedAt: stamp };
+  return {
+    updatedAt: stamp,
+    optimizedState: compressed ? payloadState : undefined,
+  };
 };
 
 export const subscribeFamilySync = (

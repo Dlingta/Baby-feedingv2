@@ -21,6 +21,7 @@ import { AssetSlot, IconStar } from '../components/Illustrations';
 import { CosmicModuleHeader, CosmicSubHeader } from '../components/CosmicModuleHeader';
 import { hapticSuccess, hapticTap, speechBridge } from '../native/iosBridge';
 import { applyBabyGenderPronoun, polishDiaryTextViaApi } from '../utils/diaryPolish';
+import { compressImageFile } from '../utils/imageCompress';
 
 export type DiaryViewMode = 'list' | 'detail' | 'empty' | 'form';
 
@@ -471,13 +472,11 @@ export const DiaryScreen: React.FC<DiaryScreenProps> = ({
     const files = e.target.files;
     if (!files) return;
     Array.from(files).forEach((file) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setFormPhotos((prev) => (prev.length < 9 ? [...prev, reader.result as string] : prev));
-        }
-      };
-      reader.readAsDataURL(file);
+      void compressImageFile(file)
+        .then((compressedUrl) => {
+          setFormPhotos((prev) => (prev.length < 9 ? [...prev, compressedUrl] : prev));
+        })
+        .catch(() => {});
     });
     e.target.value = '';
   };
