@@ -2,7 +2,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 const FONT_FORMAT_MAP: Record<string, string> = {
@@ -143,9 +143,35 @@ function buildCustomFontsCss(fontsRoot: string, basePrefix = '.'): {
   return {css: blocks.join('\n\n') + '\n', preloadFonts};
 }
 
-export default defineConfig(() => {
+export default defineConfig(({mode, command}) => {
+  const env = loadEnv(mode, process.cwd(), '');
+  const resolvedSupabaseUrl = (
+    process.env.VITE_SUPABASE_URL ||
+    env.VITE_SUPABASE_URL ||
+    ''
+  ).trim();
+  const resolvedSupabaseAnonKey = (
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    env.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+
+  if (command === 'build') {
+    console.log(
+      `[Supabase Env Check] VITE_SUPABASE_URL present: ${Boolean(resolvedSupabaseUrl)}, VITE_SUPABASE_ANON_KEY present: ${Boolean(resolvedSupabaseAnonKey)}`,
+    );
+  }
+
   return {
     base: './',
+    define: {
+      ...(resolvedSupabaseUrl
+        ? {'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(resolvedSupabaseUrl)}
+        : {}),
+      ...(resolvedSupabaseAnonKey
+        ? {'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(resolvedSupabaseAnonKey)}
+        : {}),
+    },
     plugins: [
       react(),
       tailwindcss(),
