@@ -4,8 +4,13 @@ import { PlanetAppState } from '../types/planet';
 export const FAMILY_CODE_STORAGE_KEY = 'planet_family_code_v1';
 const TABLE_NAME = 'family_sync';
 
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
-const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+const sanitizeEnvValue = (value: unknown): string => {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/^["']|["']$/g, '').trim();
+};
+
+const supabaseUrl = sanitizeEnvValue(import.meta.env.VITE_SUPABASE_URL);
+const supabaseAnonKey = sanitizeEnvValue(import.meta.env.VITE_SUPABASE_ANON_KEY);
 
 let cachedClient: SupabaseClient | null = null;
 
