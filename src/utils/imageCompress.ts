@@ -113,6 +113,20 @@ const runPhotoPass = async (
     })
   );
 
+  const nextFeedings = await Promise.all(
+    (state.feedings || []).map(async (item) => {
+      if (typeof item.photoUrl !== 'string' || !item.photoUrl.startsWith('data:image/')) {
+        return item;
+      }
+      const out = await compressImageDataUrl(item.photoUrl, maxEdge, quality, minCompressChars);
+      if (out !== item.photoUrl) {
+        changed = true;
+        return { ...item, photoUrl: out };
+      }
+      return item;
+    })
+  );
+
   if (!changed) {
     return { state, changed: false };
   }
@@ -122,6 +136,7 @@ const runPhotoPass = async (
       ...state,
       diaries: nextDiaries,
       illnesses: nextIllnesses,
+      feedings: nextFeedings,
     },
     changed: true,
   };

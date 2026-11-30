@@ -16,6 +16,7 @@ type RecognizedRecordType = 'formula' | 'breast_bottle' | 'breast_direct' | 'poo
 
 export interface RecognizedPaperRecord {
   date: string | null;
+  dayOffset: number;
   time: string;
   type: RecognizedRecordType;
   amountMl: number | null;
@@ -33,22 +34,62 @@ function getDefaultReferenceDate(): string {
   return `${y}-${m}-${d}`;
 }
 
+function shiftYmd(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split('-').map((n) => parseInt(n, 10));
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const ry = dt.getUTCFullYear();
+  const rm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const rd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${ry}-${rm}-${rd}`;
+}
+
+function diffDaysYmd(baseDate: string, targetDate: string): number {
+  const [by, bm, bd] = baseDate.split('-').map((n) => parseInt(n, 10));
+  const [ty, tm, td] = targetDate.split('-').map((n) => parseInt(n, 10));
+  const ms = Date.UTC(ty, tm - 1, td) - Date.UTC(by, bm - 1, bd);
+  return Math.round(ms / 86_400_000);
+}
+
+function timeToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map((n) => parseInt(n, 10));
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
 function buildRecognitionPrompt(referenceDate: string): string {
   const refYear = referenceDate.slice(0, 4);
-  return `请仔细识别图片中保姆手写的纸质宝宝喂养记录，按时间顺序列出所有喂奶和大小便事件。如果同一行同时写了喂奶和大小便，请拆分成两条独立记录。
-同时请留意纸面顶部或行首是否写有日期（如“11月25日”、“11.25”、“2026-11-25”等）。当前参考日期为 ${referenceDate}，若纸面只写了月和日未写年份，年份默认按 ${refYear} 补全为 YYYY-MM-DD；若整张纸确实没有写任何日期，date 填 null。
-请严格仅返回如下 JSON 数组格式，不要输出任何其他解释文字：
-[
-  {
-    "date": "${referenceDate}", // 若纸面写有日期请转为 YYYY-MM-DD，完全没写日期则填 null
-    "time": "08:30",
-    "type": "formula", // 枚举值：formula(配方奶) | breast_bottle(瓶喂母乳) | breast_direct(亲喂) | poop(大便) | pee(小便)
-    "amountMl": 120,   // 仅配方奶/瓶喂母乳填数字，其余为 null
-    "durationMin": null, // 仅亲喂填分钟数，其余为 null
-    "count": 1,        // 仅大小便填次数，未写默认 1
-    "note": ""         // 可选，记录特殊备注如“吐奶”“偏稀”
-  }
-]`;
+  return `请仔细识别图片中保姆或家人手写的纸质宝宝喂养记录，按纸面上从上到下的书写顺序列出所有喂奶和大小便事件。如果同一行同时写了喂奶和大小便，请拆分成两条独立记录。
+
+【日期识别要求（非常重要）】
+1. 请务必先仔细扫描整张纸的顶部、左上角、右上角、页眉、标题行、日期栏以及每一行开头，寻找手写日期（例如：“11月25日”、“11.25”、“11/25”、“11-25”、“25号”、“25日”、“周三 11.25”、“2026.11.25”等）。
+2. 今天参考日期仅用于补全缺失的年份或月份（参考日期：${referenceDate}，参考年份：${refYear}）。若纸面只写了月和日（如 11.25），年份补全为 YYYY-MM-DD；如果纸面上确实完全没有写任何日期，sheetDate 和 date 必须填 null，绝对不要编造或照抄参考日期！
+3. 【跨凌晨/跨天规则】：纸质记录通常从某天早上（如 08:00/09:00）开始，一直记到深夜（22:00/23:30），接着跨过午夜 00:00 记到第二天凌晨（如 00:30、02:00、04:30、06:00）。当时间从晚上跨过 00:00 进入次日凌晨时，请将这些凌晨条目的 dayOffset 设为 1（若已知 sheetDate，同时将 date 顺延加 1 天）；起始当天的条目 dayOffset 设为 0。
+
+请严格仅返回如下 JSON 对象格式，不要输出任何其他解释文字：
+{
+  "sheetDate": null,
+  "records": [
+    {
+      "date": null,
+      "dayOffset": 0,
+      "time": "09:00",
+      "type": "formula",
+      "amountMl": 120,
+      "durationMin": null,
+      "count": null,
+      "note": ""
+    }
+  ]
+}
+字段说明：
+- sheetDate: 纸面识别到的起始日期 "YYYY-MM-DD"，若纸面完全没写日期则填 null
+- date: 该条记录对应的 "YYYY-MM-DD"，跨凌晨的次日记录应加 1 天；纸面没写日期填 null
+- dayOffset: 0 表示起始当天，1 表示跨过午夜进入次日凌晨
+- time: 24小时制 "HH:mm"（注意识别上午/下午/晚上/凌晨，如晚上9点记为 21:00，凌晨2点记为 02:00）
+- type: formula(配方奶) | breast_bottle(瓶喂母乳) | breast_direct(亲喂) | poop(大便) | pee(小便)
+- amountMl: 仅配方奶/瓶喂母乳填毫升数字，其余为 null
+- durationMin: 仅亲喂填分钟数，其余为 null
+- count: 仅大小便填次数（未写默认 1），其余为 null
+- note: 可选备注如“吐奶”“偏稀”`;
 }
 
 interface VercelLikeRequest extends IncomingMessage {
@@ -99,7 +140,7 @@ async function readJsonBody(req: VercelLikeRequest): Promise<Record<string, unkn
 
 /**
  * Strips Markdown code blocks (```json ... ```) and accidental inline JS comments
- * before parsing the model response into a clean JSON array.
+ * before parsing the model response into clean JSON (object or array).
  */
 function cleanModelJsonText(rawContent: string): string {
   let cleaned = rawContent
@@ -108,14 +149,22 @@ function cleanModelJsonText(rawContent: string): string {
     .replace(/\s*```\s*$/i, '')
     .trim();
 
-  // Extract the outer JSON array if the model added brief surrounding text
+  // Extract outer JSON object or array depending on which starts first
+  const firstBrace = cleaned.indexOf('{');
   const firstBracket = cleaned.indexOf('[');
-  const lastBracket = cleaned.lastIndexOf(']');
-  if (firstBracket !== -1 && lastBracket !== -1 && lastBracket >= firstBracket) {
-    cleaned = cleaned.slice(firstBracket, lastBracket + 1);
+  if (firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) {
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (lastBrace >= firstBrace) {
+      cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+    }
+  } else if (firstBracket !== -1) {
+    const lastBracket = cleaned.lastIndexOf(']');
+    if (lastBracket >= firstBracket) {
+      cleaned = cleaned.slice(firstBracket, lastBracket + 1);
+    }
   }
 
-  // Strip accidental single-line comments outside quoted strings (e.g. // 仅配方奶...)
+  // Strip accidental single-line comments outside quoted strings
   cleaned = cleaned.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*/g, (match) =>
     match.startsWith('"') ? match : ''
   );
@@ -141,31 +190,56 @@ function formatValidYmd(year: number, month: number, day: number, referenceYear:
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-function normalizeDate(raw: unknown, referenceYear: number): string | null {
+function normalizeDate(raw: unknown, referenceDate: string): string | null {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || /^(null|none|unknown|未知|无)$/i.test(trimmed)) return null;
+  const trimmed = raw
+    .trim()
+    .replace(/日期\s*[:：]?\s*/g, '')
+    .replace(/(?:星期|周)[一二三四五六日天末]/g, ' ')
+    .replace(/[（(][^）)]*[）)]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!trimmed || /^(null|none|unknown|未知|无|YYYY-MM-DD)$/i.test(trimmed)) return null;
 
-  // YYYY-MM-DD / YYYY.M.D / YYYY/M/D / YYYY年M月D日
-  const fullMatch = trimmed.match(/^(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*[日号]?$/);
+  const [refYear, refMonth, refDay] = referenceDate.split('-').map((n) => parseInt(n, 10));
+
+  // 1) YYYY-MM-DD / YYYY.M.D / YYYY/M/D / YYYY年M月D日
+  const fullMatch = trimmed.match(/(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*[日号]?/);
   if (fullMatch) {
     return formatValidYmd(
       parseInt(fullMatch[1], 10),
       parseInt(fullMatch[2], 10),
       parseInt(fullMatch[3], 10),
-      referenceYear
+      refYear
     );
   }
 
-  // M月D日 / M.D / M/D / M-D (infer referenceYear)
-  const mdMatch = trimmed.match(/^(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*[日号]?$/);
+  // 2) M月D日 / M.D / M/D / M-D (infer year, rolling back a year if > 45 days in the future)
+  const mdMatch = trimmed.match(/(?:^|\s)(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*[日号]?(?:\s|$)/);
   if (mdMatch) {
-    return formatValidYmd(
-      referenceYear,
-      parseInt(mdMatch[1], 10),
-      parseInt(mdMatch[2], 10),
-      referenceYear
-    );
+    const month = parseInt(mdMatch[1], 10);
+    const day = parseInt(mdMatch[2], 10);
+    let candidate = formatValidYmd(refYear, month, day, refYear);
+    if (candidate && diffDaysYmd(referenceDate, candidate) > 45) {
+      candidate = formatValidYmd(refYear - 1, month, day, refYear) || candidate;
+    }
+    return candidate;
+  }
+
+  // 3) Day-only: "25日" / "25号"
+  const dayOnlyMatch = trimmed.match(/^(\d{1,2})\s*[日号]$/);
+  if (dayOnlyMatch) {
+    const day = parseInt(dayOnlyMatch[1], 10);
+    let year = refYear;
+    let month = refMonth;
+    if (day > refDay + 2) {
+      month -= 1;
+      if (month < 1) {
+        month = 12;
+        year -= 1;
+      }
+    }
+    return formatValidYmd(year, month, day, refYear);
   }
 
   return null;
@@ -173,14 +247,26 @@ function normalizeDate(raw: unknown, referenceYear: number): string | null {
 
 function normalizeTime(raw: unknown): string {
   if (typeof raw !== 'string') return '08:00';
-  const normalized = raw
-    .trim()
+  const rawStr = raw.trim();
+  const isPm = /(?:下午|午后|傍晚|晚上|夜间|pm)/i.test(rawStr);
+  const isMidnight = /(?:凌晨|半夜)/i.test(rawStr);
+  const normalized = rawStr
     .replace(/[：.点时]/g, ':')
+    .replace(/半/g, ':30')
     .replace(/分/g, '');
-  const match = normalized.match(/^(\d{1,2}):(\d{1,2})/);
-  if (!match) return '08:00';
-  const hh = Math.min(23, Math.max(0, parseInt(match[1], 10) || 0));
+  const match = normalized.match(/(\d{1,2}):(\d{1,2})/);
+  if (!match) {
+    const hourOnly = normalized.match(/(\d{1,2})/);
+    if (!hourOnly) return '08:00';
+    let hh = Math.min(23, Math.max(0, parseInt(hourOnly[1], 10) || 0));
+    if (isPm && hh >= 1 && hh <= 11) hh += 12;
+    if (isMidnight && hh === 12) hh = 0;
+    return `${String(hh).padStart(2, '0')}:00`;
+  }
+  let hh = Math.min(23, Math.max(0, parseInt(match[1], 10) || 0));
   const mm = Math.min(59, Math.max(0, parseInt(match[2], 10) || 0));
+  if (isPm && hh >= 1 && hh <= 11) hh += 12;
+  if (isMidnight && hh === 12) hh = 0;
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
@@ -191,7 +277,23 @@ function toPositiveNumber(raw: unknown, min: number, max: number): number | null
   return Math.min(max, Math.max(min, Math.round(num)));
 }
 
-function normalizeRecords(parsed: unknown, referenceYear: number): RecognizedPaperRecord[] {
+function parseExplicitDayOffset(rec: Record<string, unknown>): number | null {
+  if (rec.isNextDay === true) return 1;
+  if (typeof rec.dayOffset === 'number' && Number.isInteger(rec.dayOffset)) {
+    return Math.min(2, Math.max(0, rec.dayOffset));
+  }
+  if (typeof rec.dayOffset === 'string' && /^\d+$/.test(rec.dayOffset.trim())) {
+    return Math.min(2, Math.max(0, parseInt(rec.dayOffset.trim(), 10)));
+  }
+  return null;
+}
+
+function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPaperRecord[] {
+  const sheetDate =
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? normalizeDate((parsed as { sheetDate?: unknown; date?: unknown }).sheetDate ?? (parsed as { date?: unknown }).date, referenceDate)
+      : null;
+
   const arr = Array.isArray(parsed)
     ? parsed
     : parsed && typeof parsed === 'object' && Array.isArray((parsed as { records?: unknown }).records)
@@ -200,8 +302,18 @@ function normalizeRecords(parsed: unknown, referenceYear: number): RecognizedPap
 
   if (!arr) return [];
 
-  const result: RecognizedPaperRecord[] = [];
-  let lastSeenDate: string | null = null;
+  interface IntermediateRecord {
+    rawDate: string | null;
+    explicitOffset: number | null;
+    time: string;
+    type: RecognizedRecordType;
+    amountMl: number | null;
+    durationMin: number | null;
+    count: number | null;
+    note: string;
+  }
+
+  const intermediate: IntermediateRecord[] = [];
 
   for (const item of arr.slice(0, 40)) {
     if (!item || typeof item !== 'object') continue;
@@ -210,20 +322,16 @@ function normalizeRecords(parsed: unknown, referenceYear: number): RecognizedPap
     if (!VALID_TYPES.has(rawType as RecognizedRecordType)) continue;
     const type = rawType as RecognizedRecordType;
 
-    const itemDate = normalizeDate(rec.date, referenceYear);
-    if (itemDate) {
-      lastSeenDate = itemDate;
-    }
-    const effectiveDate = itemDate ?? lastSeenDate;
-
+    const rawDate = normalizeDate(rec.date, referenceDate);
+    const explicitOffset = parseExplicitDayOffset(rec);
     const time = normalizeTime(rec.time);
-    const note =
-      typeof rec.note === 'string' ? rec.note.trim().slice(0, 80) : '';
+    const note = typeof rec.note === 'string' ? rec.note.trim().slice(0, 80) : '';
 
     if (type === 'formula' || type === 'breast_bottle') {
       const amountMl = toPositiveNumber(rec.amountMl, 10, 450) ?? (type === 'formula' ? 120 : 100);
-      result.push({
-        date: effectiveDate,
+      intermediate.push({
+        rawDate,
+        explicitOffset,
         time,
         type,
         amountMl,
@@ -233,8 +341,9 @@ function normalizeRecords(parsed: unknown, referenceYear: number): RecognizedPap
       });
     } else if (type === 'breast_direct') {
       const durationMin = toPositiveNumber(rec.durationMin, 1, 90) ?? 15;
-      result.push({
-        date: effectiveDate,
+      intermediate.push({
+        rawDate,
+        explicitOffset,
         time,
         type,
         amountMl: null,
@@ -244,8 +353,9 @@ function normalizeRecords(parsed: unknown, referenceYear: number): RecognizedPap
       });
     } else {
       const count = toPositiveNumber(rec.count, 1, 20) ?? 1;
-      result.push({
-        date: effectiveDate,
+      intermediate.push({
+        rawDate,
+        explicitOffset,
         time,
         type,
         amountMl: null,
@@ -256,13 +366,63 @@ function normalizeRecords(parsed: unknown, referenceYear: number): RecognizedPap
     }
   }
 
-  // Backfill earlier rows if the date appeared on a later row on the same page
-  const firstDetected = result.find((r) => r.date)?.date ?? null;
-  if (firstDetected) {
-    for (const r of result) {
-      if (!r.date) r.date = firstDetected;
+  if (intermediate.length === 0) return [];
+
+  // 基准日期：优先使用纸面顶部 sheetDate，否则取最先出现的手写日期
+  const baseDate = sheetDate ?? intermediate.find((r) => r.rawDate)?.rawDate ?? null;
+
+  // 跨凌晨（次日）自动推断：按书写顺序扫描，当时间从下午/深夜骤降到次日凌晨（00:00~10:59）时自动 +1 天
+  let currentOffset = 0;
+  let prevMins: number | null = null;
+  let maxMinsInCurrentDay = -1;
+
+  const result: RecognizedPaperRecord[] = intermediate.map((item) => {
+    const mins = timeToMinutes(item.time);
+    let advancedThisRow = false;
+
+    if (baseDate && item.rawDate) {
+      const delta = diffDaysYmd(baseDate, item.rawDate);
+      if (delta > currentOffset && delta <= 2) {
+        currentOffset = delta;
+        maxMinsInCurrentDay = mins;
+        advancedThisRow = true;
+      }
     }
-  }
+
+    if (!advancedThisRow && item.explicitOffset !== null && item.explicitOffset > currentOffset) {
+      currentOffset = Math.min(2, item.explicitOffset);
+      maxMinsInCurrentDay = mins;
+      advancedThisRow = true;
+    }
+
+    if (
+      !advancedThisRow &&
+      prevMins !== null &&
+      currentOffset < 2 &&
+      (maxMinsInCurrentDay >= 15 * 60 || prevMins >= 17 * 60) &&
+      prevMins - mins >= 210 &&
+      mins < 11 * 60
+    ) {
+      currentOffset += 1;
+      maxMinsInCurrentDay = mins;
+    }
+
+    prevMins = mins;
+    maxMinsInCurrentDay = Math.max(maxMinsInCurrentDay, mins);
+
+    const effectiveDate = baseDate ? shiftYmd(baseDate, currentOffset) : null;
+
+    return {
+      date: effectiveDate,
+      dayOffset: currentOffset,
+      time: item.time,
+      type: item.type,
+      amountMl: item.amountMl,
+      durationMin: item.durationMin,
+      count: item.count,
+      note: item.note,
+    };
+  });
 
   return result;
 }
@@ -319,7 +479,6 @@ export default async function handler(
   const referenceDate = /^\d{4}-\d{2}-\d{2}$/.test(rawRefDate)
     ? rawRefDate
     : getDefaultReferenceDate();
-  const referenceYear = parseInt(referenceDate.slice(0, 4), 10) || new Date().getUTCFullYear();
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 45_000);
@@ -401,7 +560,7 @@ export default async function handler(
       return;
     }
 
-    const records = normalizeRecords(parsed, referenceYear);
+    const records = normalizeRecords(parsed, referenceDate);
     sendJson(res, 200, records);
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {

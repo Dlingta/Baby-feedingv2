@@ -1,4 +1,8 @@
-import { PaperLogDraft, PaperLogItemType } from './paperLogParser';
+import {
+  applyCrossMidnightRollover,
+  PaperLogDraft,
+  PaperLogItemType,
+} from './paperLogParser';
 
 export interface ProcessedFeedingPhoto {
   /** Compact JPEG data URL suitable for local preview and persisting in localStorage */
@@ -11,6 +15,7 @@ export interface ProcessedFeedingPhoto {
 
 interface ApiRecognizedItem {
   date?: unknown;
+  dayOffset?: unknown;
   time?: unknown;
   type?: unknown;
   amountMl?: unknown;
@@ -96,8 +101,8 @@ export async function processFeedingPhotoFile(file: File): Promise<ProcessedFeed
       el.src = objectUrl;
     });
 
-    const recognizeDataUrl = renderToJpeg(img, 1280, 0.8);
-    const previewDataUrl = renderToJpeg(img, 640, 0.78);
+    const recognizeDataUrl = renderToJpeg(img, 1280, 0.82);
+    const previewDataUrl = renderToJpeg(img, 640, 0.72);
     return {
       previewDataUrl,
       recognizeDataUrl,
@@ -201,9 +206,15 @@ export async function recognizeFeedingPhotoViaApi(
         value = toSafeNum(item.count, 1, 1, 20);
       }
 
+      const rawDayOffset =
+        typeof item.dayOffset === 'number' && Number.isInteger(item.dayOffset)
+          ? Math.max(0, Math.min(2, item.dayOffset))
+          : undefined;
+
       drafts.push({
         id: `ai-paper-${batchTs}-${idx}`,
         date: itemDate,
+        dayOffset: rawDayOffset,
         time,
         type,
         value,
@@ -211,7 +222,9 @@ export async function recognizeFeedingPhotoViaApi(
       });
     });
 
-    return { drafts, detectedDate };
+    const normalizedDrafts = applyCrossMidnightRollover(drafts, detectedDate);
+
+    return { drafts: normalizedDrafts, detectedDate };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error('识别超时了，请检查网络或重新拍一张清晰一点的照片');

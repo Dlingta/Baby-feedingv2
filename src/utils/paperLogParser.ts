@@ -11,12 +11,105 @@ export interface PaperLogDraft {
   id: string;
   /** 可选 YYYY-MM-DD，若纸面识别到日期或用户手动修改则使用该日期 */
   date?: string;
+  /** 相对纸面起始日期的天数偏移：0=当日，1=跨凌晨次日 */
+  dayOffset?: number;
   time: string; // HH:mm
   type: PaperLogItemType;
   /** 配方奶/瓶喂母乳 -> ml；亲喂 -> 分钟；大便/小便 -> 次 */
   value: number;
   note?: string;
   rawLine?: string;
+}
+
+export function shiftYmdDate(dateStr: string, deltaDays: number): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.split('-').map((n) => parseInt(n, 10));
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const ry = dt.getUTCFullYear();
+  const rm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const rd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${ry}-${rm}-${rd}`;
+}
+
+function diffYmdDays(baseDate: string, targetDate: string): number {
+  const [by, bm, bd] = baseDate.split('-').map((n) => parseInt(n, 10));
+  const [ty, tm, td] = targetDate.split('-').map((n) => parseInt(n, 10));
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(by, bm - 1, bd)) / 86_400_000);
+}
+
+function timeStrToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map((n) => parseInt(n, 10));
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
+/**
+ * 自动推断纸质记录单的跨凌晨次日归属：
+ * 当记录从早上/白天延续至深夜后，下一条跳回凌晨（00:00~10:59）且时间骤降 >= 3.5 小时，
+ * 自动标记该条及后续凌晨记录为次日（dayOffset = 1）。
+ */
+export function applyCrossMidnightRollover(
+  drafts: PaperLogDraft[],
+  baseDate?: string | null
+): PaperLogDraft[] {
+  let currentOffset = 0;
+  let prevMins: number | null = null;
+  let maxMinsInCurrentDay = -1;
+
+  return drafts.map((draft) => {
+    const mins = timeStrToMinutes(draft.time);
+    let advanced = false;
+
+    if (
+      baseDate &&
+      /^\d{4}-\d{2}-\d{2}$/.test(baseDate) &&
+      draft.date &&
+      /^\d{4}-\d{2}-\d{2}$/.test(draft.date)
+    ) {
+      const delta = diffYmdDays(baseDate, draft.date);
+      if (delta > currentOffset && delta <= 2) {
+        currentOffset = delta;
+        maxMinsInCurrentDay = mins;
+        advanced = true;
+      }
+    }
+
+    if (
+      !advanced &&
+      typeof draft.dayOffset === 'number' &&
+      draft.dayOffset > currentOffset &&
+      draft.dayOffset <= 2
+    ) {
+      currentOffset = draft.dayOffset;
+      maxMinsInCurrentDay = mins;
+      advanced = true;
+    }
+
+    if (
+      !advanced &&
+      prevMins !== null &&
+      currentOffset < 2 &&
+      (maxMinsInCurrentDay >= 15 * 60 || prevMins >= 17 * 60) &&
+      prevMins - mins >= 210 &&
+      mins < 11 * 60
+    ) {
+      currentOffset += 1;
+      maxMinsInCurrentDay = mins;
+    }
+
+    prevMins = mins;
+    maxMinsInCurrentDay = Math.max(maxMinsInCurrentDay, mins);
+
+    const resolvedDate =
+      baseDate && /^\d{4}-\d{2}-\d{2}$/.test(baseDate)
+        ? shiftYmdDate(baseDate, currentOffset)
+        : draft.date;
+
+    return {
+      ...draft,
+      dayOffset: currentOffset,
+      date: resolvedDate,
+    };
+  });
 }
 
 export interface PaperLogTypeMeta {
@@ -386,17 +479,32 @@ export function convertPaperDraftsToFeedingRecords(
 ): FeedingRecord[] {
   const nowTs = Date.now();
   const updatedAt = new Date().toISOString();
+  const attachedPhotoDates = new Set<string>();
 
   return drafts.map((draft, idx) => {
     const safeTime = /^\d{2}:\d{2}$/.test(draft.time) ? draft.time : '08:00';
+    const safeOffset =
+      typeof draft.dayOffset === 'number' && Number.isFinite(draft.dayOffset)
+        ? Math.max(0, Math.min(2, Math.round(draft.dayOffset)))
+        : 0;
     const safeDate =
-      draft.date && /^\d{4}-\d{2}-\d{2}$/.test(draft.date) ? draft.date : selectedDate;
+      draft.date && /^\d{4}-\d{2}-\d{2}$/.test(draft.date)
+        ? draft.date
+        : shiftYmdDate(selectedDate, safeOffset);
+
+    // 跨天记录在每一天的首条都关联原图（云端按内容哈希去重仅存一份，查看哪一天都能对照纸质原图）
+    let recordPhotoUrl: string | undefined;
+    if (photoUrl && !attachedPhotoDates.has(safeDate)) {
+      attachedPhotoDates.add(safeDate);
+      recordPhotoUrl = photoUrl;
+    }
+
     const base = {
       id: `feed-paper-${nowTs}-${idx}`,
       date: safeDate,
       time: safeTime,
       recorder: recorder || '妈妈',
-      photoUrl: idx === 0 && photoUrl ? photoUrl : undefined,
+      photoUrl: recordPhotoUrl,
       updatedAt,
     };
 

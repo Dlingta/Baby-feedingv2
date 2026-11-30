@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Minus,
+  Moon,
   Pencil,
   Plus,
   Sparkles,
@@ -20,21 +21,18 @@ import {
 import { FeedingRecord } from '../types/planet';
 import { getCurrentTimeStr, getTodayDateStr } from '../data/initialData';
 import {
+  applyCrossMidnightRollover,
   convertPaperDraftsToFeedingRecords,
   PAPER_LOG_TYPE_LIST,
   PAPER_LOG_TYPE_MAP,
   PaperLogDraft,
   PaperLogItemType,
+  shiftYmdDate,
 } from '../utils/paperLogParser';
 
 function shiftYmd(dateStr: string, deltaDays: number): string {
   const base = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : getTodayDateStr();
-  const d = new Date(`${base}T00:00:00`);
-  d.setDate(d.getDate() + deltaDays);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return shiftYmdDate(base, deltaDays);
 }
 
 export type PaperScanSheetStatus = 'recognizing' | 'review' | 'error';
@@ -75,32 +73,68 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
   const [zoomPhoto, setZoomPhoto] = useState(false);
 
   useEffect(() => {
-    setDrafts(initialDrafts);
-  }, [initialDrafts]);
-
-  useEffect(() => {
-    if (open) {
-      setImportDate(detectedDate || selectedDate);
-    } else {
+    if (!open) {
       setZoomPhoto(false);
+      return;
     }
-  }, [open, detectedDate, selectedDate]);
+    const baseDate =
+      detectedDate && /^\d{4}-\d{2}-\d{2}$/.test(detectedDate) ? detectedDate : selectedDate;
+    setImportDate(baseDate);
+    setDrafts(applyCrossMidnightRollover(initialDrafts, baseDate));
+  }, [open, initialDrafts, detectedDate, selectedDate]);
 
   const todayStr = getTodayDateStr();
   const yesterdayStr = useMemo(() => shiftYmd(todayStr, -1), [todayStr]);
   const dayBeforeYesterdayStr = useMemo(() => shiftYmd(todayStr, -2), [todayStr]);
+  const nextImportDate = useMemo(() => shiftYmd(importDate, 1), [importDate]);
 
-  const hasMultipleDates = useMemo(() => {
-    const distinct = new Set(drafts.map((d) => d.date || importDate));
-    return distinct.size > 1;
-  }, [drafts, importDate]);
+  const dateBreakdown = useMemo(() => {
+    let day0Count = 0;
+    let nextDayCount = 0;
+    for (const d of drafts) {
+      if ((d.dayOffset ?? 0) > 0) {
+        nextDayCount += 1;
+      } else {
+        day0Count += 1;
+      }
+    }
+    return {
+      day0Count,
+      nextDayCount,
+      hasCrossMidnight: nextDayCount > 0,
+    };
+  }, [drafts]);
 
   if (!open) return null;
 
   const handleChangeImportDate = (nextDate: string) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
     setImportDate(nextDate);
-    setDrafts((prev) => prev.map((item) => ({ ...item, date: nextDate })));
+    // 修改起始日期时，保留每条记录的跨凌晨偏移（当日 -> nextDate，次日 -> nextDate + 1）
+    setDrafts((prev) =>
+      prev.map((item) => {
+        const offset = item.dayOffset ?? 0;
+        return {
+          ...item,
+          dayOffset: offset,
+          date: shiftYmd(nextDate, offset),
+        };
+      })
+    );
+  };
+
+  const handleToggleRowNextDay = (id: string) => {
+    setDrafts((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const nextOffset = (item.dayOffset ?? 0) > 0 ? 0 : 1;
+        return {
+          ...item,
+          dayOffset: nextOffset,
+          date: shiftYmd(importDate, nextOffset),
+        };
+      })
+    );
   };
 
   const handleUpdateDraft = (id: string, patch: Partial<PaperLogDraft>) => {
@@ -119,9 +153,14 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
           }
         }
 
+        const nextOffset = patch.dayOffset ?? item.dayOffset ?? 0;
+        const nextDate = patch.date ?? shiftYmd(importDate, nextOffset);
+
         return {
           ...item,
           ...patch,
+          dayOffset: nextOffset,
+          date: nextDate,
           type: nextType,
           value: nextValue,
         };
@@ -140,10 +179,13 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
   };
 
   const handleAddManualDraft = () => {
-    const lastTime = drafts.length > 0 ? drafts[drafts.length - 1].time : getCurrentTimeStr();
+    const lastDraft = drafts.length > 0 ? drafts[drafts.length - 1] : null;
+    const lastTime = lastDraft ? lastDraft.time : getCurrentTimeStr();
+    const inheritedOffset = lastDraft?.dayOffset ?? 0;
     const newDraft: PaperLogDraft = {
       id: `paper-manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      date: importDate,
+      date: shiftYmd(importDate, inheritedOffset),
+      dayOffset: inheritedOffset,
       time: lastTime,
       type: 'formula',
       value: 120,
@@ -157,8 +199,17 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
 
   const handleConfirmSave = () => {
     if (drafts.length === 0) return;
+    // 强制按当前选中的起始日期 + 每行跨天偏移生成准确日期，避免旧日期残留
+    const finalizedDrafts = drafts.map((d) => {
+      const offset = d.dayOffset ?? 0;
+      return {
+        ...d,
+        dayOffset: offset,
+        date: shiftYmd(importDate, offset),
+      };
+    });
     const records = convertPaperDraftsToFeedingRecords(
-      drafts,
+      finalizedDrafts,
       importDate,
       recorder,
       photoDataUrl
@@ -200,9 +251,11 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
                 </h2>
                 <p className="truncate text-[11px] text-indigo-100/80">
                   {status === 'recognizing'
-                    ? 'AI 正在逐行辨认纸面上的日期、奶量与大小便'
+                    ? 'AI 正在逐行辨认纸面上的日期、跨凌晨时间与奶量'
                     : status === 'error'
                     ? '可重新拍照、换相册照片或直接手动补录'
+                    : dateBreakdown.hasCrossMidnight
+                    ? `将导入至 ${importDate.slice(5).replace('-', '.')} 及次日 ${nextImportDate.slice(5).replace('-', '.')} · 可逐条切换`
                     : `将导入至 ${importDate.replace(/-/g, '.')} · 点击日期或卡片即可调整`}
                 </p>
               </div>
@@ -314,15 +367,21 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-[#182848]">
                     <Calendar className="h-3.5 w-3.5 text-[#d97706]" />
-                    <span>记录归属日期</span>
+                    <span>纸面起始日期</span>
                   </div>
                   {detectedDate && importDate === detectedDate ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-bold text-amber-800">
                       <Sparkles className="h-3 w-3" />
                       <span>已识别纸面日期</span>
                     </span>
+                  ) : !detectedDate ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-700">
+                      未识出纸面日期，请核对
+                    </span>
                   ) : (
-                    <span className="text-[11px] text-[#847563]">可切换补录哪一天</span>
+                    <span className="text-[11px] font-semibold text-[#9a6318]">
+                      已手动改为补录日期
+                    </span>
                   )}
                 </div>
 
@@ -385,6 +444,20 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
                     })}
                   </div>
                 </div>
+
+                {/* 跨凌晨次日自动分配提示 */}
+                {dateBreakdown.hasCrossMidnight && (
+                  <div className="mt-2 flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-2.5 py-1.5 text-[11.5px] font-medium text-indigo-900">
+                    <Moon className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                    <span>
+                      已识别跨凌晨：{dateBreakdown.day0Count} 条归入{' '}
+                      <strong className="font-typewriter">{importDate.slice(5).replace('-', '.')}</strong>，
+                      {dateBreakdown.nextDayCount} 条自动归入次日{' '}
+                      <strong className="font-typewriter">{nextImportDate.slice(5).replace('-', '.')}</strong>
+                      （可点每条卡片上的日期标签切换）
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* 顶部原图缩略对照条 + 重拍/相册入口 */}
@@ -450,33 +523,47 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
               ) : (
                 drafts.map((draft, idx) => {
                   const meta = PAPER_LOG_TYPE_MAP[draft.type];
-                  const draftDate = draft.date || importDate;
+                  const isNextDay = (draft.dayOffset ?? 0) > 0;
+                  const draftDate = shiftYmd(importDate, draft.dayOffset ?? 0);
                   return (
                     <div
                       key={draft.id}
-                      className="rounded-[20px] border border-[#e3d2b1] bg-[#fffdf7] p-3 shadow-[0_4px_12px_rgba(120,90,40,0.08)]"
+                      className={`rounded-[20px] border p-3 shadow-[0_4px_12px_rgba(120,90,40,0.08)] ${
+                        isNextDay
+                          ? 'border-indigo-200/90 bg-[#f6f8ff]'
+                          : 'border-[#e3d2b1] bg-[#fffdf7]'
+                      }`}
                     >
-                      {/* 第 1 行：序号 + (跨天时显示单条日期) + 时间选择 + 删除 */}
+                      {/* 第 1 行：序号 + 当日/次日一键切换 + 时间选择 + 删除 */}
                       <div className="mb-2.5 flex items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="flex h-5.5 w-5.5 items-center justify-center rounded-full bg-[#182848] font-typewriter text-[11px] font-bold text-amber-200">
+                          <span
+                            className={`flex h-5.5 w-5.5 items-center justify-center rounded-full font-typewriter text-[11px] font-bold ${
+                              isNextDay
+                                ? 'bg-indigo-700 text-indigo-100'
+                                : 'bg-[#182848] text-amber-200'
+                            }`}
+                          >
                             {idx + 1}
                           </span>
-                          {hasMultipleDates && (
-                            <label className="relative inline-flex cursor-pointer items-center gap-1 rounded-xl border border-[#e2d2b4] bg-[#fff5df] px-2 py-1 font-typewriter text-[12px] font-bold text-[#7c5318] tabular-nums">
-                              <span>{draftDate.slice(5).replace('-', '.')}</span>
-                              <input
-                                type="date"
-                                value={draftDate}
-                                onChange={(e) => {
-                                  if (e.target.value) {
-                                    handleUpdateDraft(draft.id, { date: e.target.value });
-                                  }
-                                }}
-                                className="absolute inset-0 cursor-pointer opacity-0"
-                              />
-                            </label>
-                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleToggleRowNextDay(draft.id)}
+                            title="点击在当日与次日之间切换"
+                            className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1 text-[11.5px] font-bold tabular-nums transition-all active:scale-95 ${
+                              isNextDay
+                                ? 'border-indigo-300 bg-indigo-100 text-indigo-800'
+                                : 'border-[#e2d2b4] bg-[#fff5df] text-[#7c5318]'
+                            }`}
+                          >
+                            {isNextDay && <Moon className="h-3 w-3 shrink-0" />}
+                            <span>{isNextDay ? '次日' : '当日'}</span>
+                            <span className="font-typewriter">
+                              {draftDate.slice(5).replace('-', '.')}
+                            </span>
+                          </button>
+
                           <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#e2d2b4] bg-[#f7eedc] px-2.5 py-1 text-[13px] font-bold text-[#182848]">
                             <Clock className="h-3.5 w-3.5 text-[#7a6953]" />
                             <input

@@ -180,10 +180,15 @@ const indexStatePhotosIntoCache = (state?: PlanetAppState | null): void => {
       }
     }
   }
+  for (const item of state.feedings || []) {
+    if (typeof item.photoUrl === 'string' && item.photoUrl.startsWith('data:image/')) {
+      photoDataCache.set(hashPhotoDataUrl(item.photoUrl), item.photoUrl);
+    }
+  }
 };
 
 // 将状态中的 base64 图片剥离为极轻量的 sync-img://<hash> 引用，并收集图片映射表
-const detachPhotosFromState = (
+export const detachPhotosFromState = (
   state: PlanetAppState
 ): { lightweightState: PlanetAppState; photoMap: Map<string, string> } => {
   const photoMap = new Map<string, string>();
@@ -206,6 +211,11 @@ const detachPhotosFromState = (
       ...item,
       casePhotos: Array.isArray(item.casePhotos) ? item.casePhotos.map(toRef) : item.casePhotos,
     })),
+    feedings: (state.feedings || []).map((item) =>
+      typeof item.photoUrl === 'string' && item.photoUrl.startsWith('data:image/')
+        ? { ...item, photoUrl: toRef(item.photoUrl) }
+        : item
+    ),
   };
 
   return { lightweightState, photoMap };
@@ -228,6 +238,12 @@ const collectPhotoRefs = (state: PlanetAppState): Set<string> => {
         const hash = extractPhotoHashFromRef(src);
         if (hash) refs.add(hash);
       }
+    }
+  }
+  for (const item of state.feedings || []) {
+    if (typeof item.photoUrl === 'string') {
+      const hash = extractPhotoHashFromRef(item.photoUrl);
+      if (hash) refs.add(hash);
     }
   }
   return refs;
@@ -254,6 +270,9 @@ const rehydratePhotosInState = (
       ...item,
       casePhotos: Array.isArray(item.casePhotos) ? item.casePhotos.map(resolveSrc) : item.casePhotos,
     })),
+    feedings: (state.feedings || []).map((item) =>
+      typeof item.photoUrl === 'string' ? { ...item, photoUrl: resolveSrc(item.photoUrl) } : item
+    ),
   };
 };
 

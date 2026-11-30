@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Calendar,
   Camera,
   Check,
   ChevronLeft,
@@ -40,6 +41,8 @@ interface FeedingScreenProps {
   state: PlanetAppState;
   currentRecorder: string;
   mode: FeedingViewMode;
+  selectedDate?: string;
+  onChangeSelectedDate?: (date: string) => void;
   showSlotTag?: boolean;
   onChangeMode: (mode: FeedingViewMode) => void;
   onBackHome: () => void;
@@ -79,6 +82,8 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
   state,
   currentRecorder,
   mode,
+  selectedDate: controlledSelectedDate,
+  onChangeSelectedDate,
   showSlotTag = false,
   onChangeMode,
   onBackHome,
@@ -87,7 +92,17 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
   onDeleteFeeding,
 }) => {
   const todayStr = getTodayDateStr();
-  const [selectedDate, setSelectedDate] = useState(() => getTodayDateStr());
+  const [localSelectedDate, setLocalSelectedDate] = useState(() => getTodayDateStr());
+  const selectedDate = controlledSelectedDate || localSelectedDate;
+  const setSelectedDate = (next: string | ((prev: string) => string)) => {
+    const resolved = typeof next === 'function' ? next(selectedDate) : next;
+    if (onChangeSelectedDate) {
+      onChangeSelectedDate(resolved);
+    } else {
+      setLocalSelectedDate(resolved);
+    }
+  };
+
   const [rangeDays, setRangeDays] = useState<RangeOption>('day');
   const [selectedDayFeedId, setSelectedDayFeedId] = useState<string | null>(null);
   const [showDateBar, setShowDateBar] = useState(false);
@@ -103,6 +118,7 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
   const [dewSubType, setDewSubType] = useState<'solids' | 'supplement'>('solids');
   const [foodName, setFoodName] = useState('菠菜泥');
   const [foodQtyStr, setFoodQtyStr] = useState('30');
+  const [formDate, setFormDate] = useState(() => selectedDate);
   const [formTime, setFormTime] = useState(() => getCurrentTimeStr());
   const [formNote, setFormNote] = useState('');
   const [formRecorder, setFormRecorder] = useState(
@@ -112,6 +128,12 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
   useEffect(() => {
     setFormRecorder(currentRecorder || state.profile.recorders[0] || '妈妈');
   }, [currentRecorder, state.profile.recorders]);
+
+  useEffect(() => {
+    if (mode === 'form') {
+      setFormDate(selectedDate);
+    }
+  }, [mode, selectedDate]);
 
   // 拍照识别纸质记录本（一键拍照 -> Canvas 压缩 -> /api/recognize -> 可编辑核对卡片）
   const [isPaperScanOpen, setIsPaperScanOpen] = useState(false);
@@ -214,6 +236,22 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
     });
   }, [state.feedings, selectedDate, isEmptyView, showAllRecords]);
 
+  // 汇总所有有喂养记录的历史日期（按日期倒序），方便补录后一键切换查看，不会因今天为空误以为数据消失
+  const recordedDates = useMemo(() => {
+    if (isEmptyView) return [] as { date: string; count: number }[];
+    const countMap = new Map<string, number>();
+    for (const item of state.feedings) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
+        countMap.set(item.date, (countMap.get(item.date) || 0) + 1);
+      }
+    }
+    return Array.from(countMap.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([date, count]) => ({ date, count }));
+  }, [state.feedings, isEmptyView]);
+
+  const latestRecordedDate = recordedDates[0]?.date || null;
+
   const dayDiaperSummary = useMemo(() => {
     if (isEmptyView) return { poop: 0, pee: 0 };
     return state.feedings
@@ -292,16 +330,30 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
     setPaperScanDrafts([]);
     setPaperScanDetectedDate(null);
     setPaperScanError(null);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
-      setSelectedDate(targetDate);
-      setShowAllRecords(false);
+
+    const distinctDates = Array.from(
+      new Set(records.map((r) => r.date).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))
+    ).sort();
+    const jumpDate =
+      /^\d{4}-\d{2}-\d{2}$/.test(targetDate) ? targetDate : distinctDates[0] || selectedDate;
+    setSelectedDate(jumpDate);
+    setShowAllRecords(false);
+    if (jumpDate !== todayStr || distinctDates.length > 1) {
+      setShowDateBar(true);
     }
+
     void hapticSuccess();
     onChangeMode('timeline');
-    const shortDate = /^\d{4}-\d{2}-\d{2}$/.test(targetDate)
-      ? `${targetDate.slice(5).replace('-', '.')} 的 `
-      : '';
-    showToast(`已成功存入 ${shortDate}${records.length} 条纸质记录`);
+
+    const dateRangeLabel =
+      distinctDates.length > 1
+        ? `${distinctDates[0].slice(5).replace('-', '.')}～${distinctDates[distinctDates.length - 1]
+            .slice(5)
+            .replace('-', '.')} 共 `
+        : /^\d{4}-\d{2}-\d{2}$/.test(jumpDate)
+        ? `${jumpDate.slice(5).replace('-', '.')} 的 `
+        : '';
+    showToast(`已成功存入 ${dateRangeLabel}${records.length} 条纸质记录`);
   };
 
   const handleKeypadPress = (key: string) => {
@@ -349,9 +401,10 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
       };
     }
 
+    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(formDate) ? formDate : selectedDate;
     const record: FeedingRecord = {
       id: `feed-${Date.now()}`,
-      date: selectedDate,
+      date: safeDate,
       time: formTime || getCurrentTimeStr(),
       type,
       note: formNote.trim() || undefined,
@@ -361,6 +414,8 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
     };
 
     onAddFeeding(record);
+    setSelectedDate(safeDate);
+    setShowAllRecords(false);
     setFormNote('');
     onChangeMode('timeline');
   };
@@ -508,7 +563,10 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
   };
 
   const rangeOptions: { key: RangeOption; label: string }[] = [
-    { key: 'day', label: '当天' },
+    {
+      key: 'day',
+      label: selectedDate === todayStr ? '今天' : selectedDate.slice(5).replace('-', '.'),
+    },
     { key: 7, label: '7天' },
     { key: 30, label: '30天' },
     { key: 90, label: '90天' },
@@ -541,8 +599,9 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
     </div>
   );
 
-  const showFullEmptyState =
-    isEmptyView || (rangeDays === 'day' && !showAllRecords && dayFeedings.length === 0);
+  // 仅当整个手帐一条喂养记录都没有（或预览空态）时才展示全屏空奶瓶；
+  // 只要历史/补录日期有记录，哪怕今天为 0 条也保留日期栏与记录入口，绝不误显示成“全空”！
+  const showFullEmptyState = isEmptyView || state.feedings.length === 0;
 
   return (
     <div className="relative flex min-h-full w-full min-w-0 max-w-full flex-col overflow-x-clip">
@@ -617,41 +676,98 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
         </div>
       )}
 
-      {/* 3.1 / 3.2 日期切换条 (点击右上角日历展开) */}
-      {mode !== 'form' && showDateBar && (
-        <div className="relative z-20 mx-4 mb-2.5 flex items-center justify-between rounded-[20px] border border-white/15 bg-[#122350]/88 px-3 py-1.5 shadow-[0_10px_24px_rgba(3,8,24,0.4)] backdrop-blur-md">
-          <button
-            type="button"
-            onClick={() => setSelectedDate((d) => shiftDate(d, -1))}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-amber-100 hover:bg-white/10"
-            aria-label="前一天"
-          >
-            <ChevronLeft className="h-4.5 w-4.5" />
-          </button>
-
-          <label className="relative cursor-pointer px-2 font-typewriter text-[13px] font-semibold text-amber-100 tabular-nums">
-            <span>
-              {selectedDate.replace(/-/g, '.')}
-              {selectedDate === todayStr ? ' · 今日' : ''}
-            </span>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => {
-                if (e.target.value) setSelectedDate(e.target.value);
+      {/* 3.1 / 3.2 常驻日期切换条（查看补录日期、今日为空或手动展开日历时展示，避免误把补录日当成今天） */}
+      {mode !== 'form' && (showDateBar || !showFullEmptyState) && (
+        <div className="relative z-20 mx-4 mb-2.5 space-y-2 rounded-[20px] border border-white/15 bg-[#122350]/82 px-3 py-2 shadow-[0_10px_24px_rgba(3,8,24,0.38)] backdrop-blur-md">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDate((d) => shiftDate(d, -1));
+                setShowAllRecords(false);
               }}
-              className="absolute inset-0 cursor-pointer opacity-0"
-            />
-          </label>
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-amber-100 hover:bg-white/10 active:scale-90"
+              aria-label="前一天"
+            >
+              <ChevronLeft className="h-4.5 w-4.5" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setSelectedDate((d) => shiftDate(d, 1))}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-amber-100 hover:bg-white/10"
-            aria-label="后一天"
-          >
-            <ChevronRight className="h-4.5 w-4.5" />
-          </button>
+            <div className="flex min-w-0 items-center gap-2">
+              <label className="relative flex cursor-pointer items-center gap-1.5 px-1 font-typewriter text-[13px] font-semibold text-amber-100 tabular-nums">
+                <Calendar className="h-3.5 w-3.5 text-amber-300/90" />
+                <span>
+                  {selectedDate.replace(/-/g, '.')}
+                  {selectedDate === todayStr ? ' · 今天' : ' · 补录日'}
+                </span>
+                <input
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setSelectedDate(e.target.value);
+                      setShowAllRecords(false);
+                    }
+                  }}
+                  className="absolute inset-0 cursor-pointer opacity-0"
+                />
+              </label>
+
+              {selectedDate !== todayStr && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedDate(todayStr);
+                    setShowAllRecords(false);
+                  }}
+                  className="shrink-0 rounded-full border border-amber-300/40 bg-amber-300/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200 active:scale-95"
+                >
+                  回今天
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDate((d) => shiftDate(d, 1));
+                setShowAllRecords(false);
+              }}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-amber-100 hover:bg-white/10 active:scale-90"
+              aria-label="后一天"
+            >
+              <ChevronRight className="h-4.5 w-4.5" />
+            </button>
+          </div>
+
+          {/* 快捷跳转到最近有记录的日期（尤其方便查看前几天补录的纸质记录） */}
+          {recordedDates.length > 0 && (showDateBar || dayFeedings.length === 0 || recordedDates.length > 1) && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-white/10 pt-1.5">
+              <span className="shrink-0 text-[10.5px] font-medium text-indigo-200/75">
+                已记录:
+              </span>
+              {recordedDates.slice(0, 7).map((entry) => {
+                const isCurrent = !showAllRecords && entry.date === selectedDate;
+                return (
+                  <button
+                    key={entry.date}
+                    type="button"
+                    onClick={() => {
+                      setSelectedDate(entry.date);
+                      setShowAllRecords(false);
+                    }}
+                    className={`shrink-0 rounded-full border px-2 py-0.5 font-typewriter text-[11px] font-semibold tabular-nums transition-all active:scale-95 ${
+                      isCurrent
+                        ? 'border-amber-300 bg-[#fde074] text-[#182848]'
+                        : 'border-white/15 bg-white/8 text-indigo-100/90 hover:bg-white/15'
+                    }`}
+                  >
+                    {entry.date === todayStr ? '今天' : entry.date.slice(5).replace('-', '.')}
+                    <span className="ml-1 opacity-75">({entry.count})</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -926,6 +1042,53 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                 </div>
               )}
 
+              {/* 喂养日期行（支持手动补录任意日期） */}
+              <div className="flex items-center gap-2.5">
+                <span className="w-16 shrink-0 text-[13.5px] font-bold text-[#182848]">
+                  喂养日期
+                </span>
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <label className="relative flex min-w-0 flex-1 cursor-pointer items-center justify-between rounded-xl border border-[#e5d8be] bg-[#faf2e1] px-3 py-1.5">
+                    <span className="flex items-center gap-1.5 font-typewriter text-[14px] font-semibold text-[#182848] tabular-nums">
+                      <Calendar className="h-3.5 w-3.5 text-[#6d6256]" />
+                      <span>{formDate.replace(/-/g, '.')}</span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-[#8c7f70]" />
+                    <input
+                      type="date"
+                      value={formDate}
+                      onChange={(e) => {
+                        if (e.target.value) setFormDate(e.target.value);
+                      }}
+                      required
+                      className="absolute inset-0 cursor-pointer opacity-0"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setFormDate(shiftDate(todayStr, -1))}
+                    className={`shrink-0 rounded-lg border px-2 py-1.5 text-[11.5px] font-bold ${
+                      formDate === shiftDate(todayStr, -1)
+                        ? 'border-[#e0a82e] bg-[#fde074] text-[#182848]'
+                        : 'border-[#e0d2b8] bg-[#faf2e1] text-[#6d6256]'
+                    }`}
+                  >
+                    昨天
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormDate(todayStr)}
+                    className={`shrink-0 rounded-lg border px-2 py-1.5 text-[11.5px] font-bold ${
+                      formDate === todayStr
+                        ? 'border-[#e0a82e] bg-[#fde074] text-[#182848]'
+                        : 'border-[#e0d2b8] bg-[#faf2e1] text-[#6d6256]'
+                    }`}
+                  >
+                    今天
+                  </button>
+                </div>
+              </div>
+
               {/* 喂养时间行 */}
               <div className="flex items-center gap-2.5">
                 <span className="w-16 shrink-0 text-[13.5px] font-bold text-[#182848]">
@@ -1154,12 +1317,14 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
 
               {rangeDays === 'day' ? (
                 <>
-                  {/* 当天模式图例：每顿奶量对比 + 当日汇总 */}
+                  {/* 单日模式图例：明确标注具体日期，避免与今日混淆 */}
                   <div className="mb-1 flex items-center justify-between gap-2 pr-6 text-[11.5px] font-medium text-indigo-100/90">
                     <div className="flex min-w-0 items-center gap-2.5">
                       <span className="inline-flex shrink-0 items-center gap-1.5">
                         <span className="h-2.5 w-2.5 rounded-full bg-[#5cbcff] shadow-[0_0_6px_#5cbcff]" />
-                        每顿奶量 (ml)
+                        {selectedDate === todayStr
+                          ? '今日每顿奶量 (ml)'
+                          : `${selectedDate.slice(5).replace('-', '.')} 每顿奶量 (ml)`}
                       </span>
                       {dayMilkFeeds.length > 0 && (
                         <span className="truncate font-typewriter text-[11px] text-amber-200/90 tabular-nums">
@@ -1173,13 +1338,31 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                   </div>
 
                   {dayFeedPoints.length === 0 ? (
-                    <div className="flex h-[144px] flex-col items-center justify-center text-center">
+                    <div className="flex h-[144px] flex-col items-center justify-center px-3 text-center">
                       <p className="typo-meta text-indigo-100/85">
-                        当天暂无带毫升数 (ml) 的奶量记录
+                        {selectedDate === todayStr
+                          ? '今天暂无带毫升数 (ml) 的奶量记录'
+                          : `${selectedDate.slice(5).replace('-', '.')} 暂无带毫升数 (ml) 的奶量记录`}
                       </p>
-                      <p className="mt-1 typo-badge text-indigo-200/70">
-                        记一顿配方奶或瓶喂母乳后，将自动展示每顿奶量对比曲线
-                      </p>
+                      {latestRecordedDate && latestRecordedDate !== selectedDate ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedDate(latestRecordedDate);
+                            setShowAllRecords(false);
+                          }}
+                          className="mt-2.5 inline-flex items-center gap-1 rounded-full border border-amber-300/50 bg-amber-300/18 px-3 py-1 text-[12px] font-semibold text-amber-200 transition-transform active:scale-95"
+                        >
+                          <span>
+                            去看看最近记录日 {latestRecordedDate.slice(5).replace('-', '.')}
+                          </span>
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      ) : (
+                        <p className="mt-1 typo-badge text-indigo-200/70">
+                          记一顿配方奶或瓶喂母乳后，将自动展示每顿奶量对比曲线
+                        </p>
+                      )}
                     </div>
                   ) : (
                     <>
@@ -1470,7 +1653,11 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                     className="h-6 w-6 object-contain"
                   />
                   <h2 className="typo-section-title text-[#182848]">
-                    喂养记录
+                    {showAllRecords
+                      ? `全部记录 (${dayFeedings.length})`
+                      : selectedDate === todayStr
+                      ? '今日记录'
+                      : `${selectedDate.slice(5).replace('-', '.')} 记录`}
                   </h2>
                 </div>
 
@@ -1527,76 +1714,120 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                 </div>
               )}
 
-              {/* 竖向虚线时间轴记录列表 */}
-              <div className="relative pl-4">
-                {/* 左侧贯通金色虚线时间轴 */}
-                {dayFeedings.length > 1 && (
-                  <div
-                    className="pointer-events-none absolute bottom-5 left-[5px] top-4 border-l border-dashed border-[#d4be92]"
-                    aria-hidden="true"
-                  />
-                )}
-
-                <div className="space-y-2.5">
-                  {dayFeedings.map((item) => (
-                    <div
-                      key={item.id}
-                      className="group relative flex items-center justify-between gap-2 py-0.5"
-                    >
-                      {/* 金色时间轴节点圆点 */}
-                      <span
-                        className="absolute -left-[15px] h-2.5 w-2.5 rounded-full bg-[#f6be34] ring-2 ring-[#fbf3e1]"
-                        aria-hidden="true"
-                      />
-
-                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                        <span className="w-[42px] shrink-0 font-typewriter typo-item-title text-[#1c2d50] tabular-nums">
-                          {item.time}
+              {/* 当前日期无记录但历史日期有补录记录时的清晰引导（不会误显示全空！） */}
+              {dayFeedings.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#dac6a0] bg-[#fffaf0]/80 px-3 py-5 text-center">
+                  <p className="text-[13.5px] font-semibold text-[#3f352a]">
+                    {selectedDate === todayStr
+                      ? '今天还没有喂养记录'
+                      : `${selectedDate.replace(/-/g, '.')} 暂无喂养记录`}
+                  </p>
+                  <p className="mt-1 text-[11.5px] text-[#7a6f62]">
+                    手帐中已安全保存共 {state.feedings.length} 条记录（覆盖 {recordedDates.length} 天）
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                    {latestRecordedDate && latestRecordedDate !== selectedDate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDate(latestRecordedDate);
+                          setShowAllRecords(false);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full bg-gradient-to-b from-[#fde074] to-[#f4bd36] px-3 py-1.5 text-[12px] font-bold text-[#182848] shadow-2xs active:scale-95"
+                      >
+                        <span>
+                          查看最近记录日 ({latestRecordedDate.slice(5).replace('-', '.')})
                         </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowAllRecords(true)}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#decba7] bg-[#f6ecd7] px-3 py-1.5 text-[12px] font-semibold text-[#182848] active:scale-95"
+                    >
+                      <span>查看全部记录 ({state.feedings.length})</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                /* 竖向虚线时间轴记录列表 */
+                <div className="relative pl-4">
+                  {/* 左侧贯通金色虚线时间轴 */}
+                  {dayFeedings.length > 1 && (
+                    <div
+                      className="pointer-events-none absolute bottom-5 left-[5px] top-4 border-l border-dashed border-[#d4be92]"
+                      aria-hidden="true"
+                    />
+                  )}
 
-                        {renderFeedingIcon(item.type)}
+                  <div className="space-y-2.5">
+                    {dayFeedings.map((item) => (
+                      <div
+                        key={item.id}
+                        className="group relative flex items-center justify-between gap-2 py-0.5"
+                      >
+                        {/* 金色时间轴节点圆点 */}
+                        <span
+                          className="absolute -left-[15px] h-2.5 w-2.5 rounded-full bg-[#f6be34] ring-2 ring-[#fbf3e1]"
+                          aria-hidden="true"
+                        />
 
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate typo-item-title text-[#182848]">
-                            {formatRecordSummary(item)}
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <div className="flex shrink-0 flex-col items-start">
+                            {showAllRecords && (
+                              <span className="font-typewriter text-[10px] font-bold leading-none text-[#9a7230] tabular-nums">
+                                {item.date.slice(5).replace('-', '.')}
+                              </span>
+                            )}
+                            <span className="w-[42px] font-typewriter typo-item-title text-[#1c2d50] tabular-nums">
+                              {item.time}
+                            </span>
                           </div>
-                          {item.note && (
-                            <div className="truncate typo-meta text-[#7a6f62]">{item.note}</div>
-                          )}
-                        </div>
-                      </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {item.photoUrl && (
+                          {renderFeedingIcon(item.type)}
+
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate typo-item-title text-[#182848]">
+                              {formatRecordSummary(item)}
+                            </div>
+                            {item.note && (
+                              <div className="truncate typo-meta text-[#7a6f62]">{item.note}</div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {item.photoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxPhotoUrl(item.photoUrl || null)}
+                              aria-label="查看喂养记录照片"
+                              className="h-7 w-7 overflow-hidden rounded-lg border border-[#dcc9a4] bg-[#f4ead5] shadow-2xs transition-transform active:scale-95"
+                            >
+                              <img
+                                src={item.photoUrl}
+                                alt="喂养照片"
+                                className="h-full w-full object-cover"
+                              />
+                            </button>
+                          )}
+                          <span className="rounded-full bg-[#efe4ce] px-2.5 py-0.5 typo-badge text-[#6d5f4e]">
+                            {item.recorder || '妈妈'}
+                          </span>
                           <button
                             type="button"
-                            onClick={() => setLightboxPhotoUrl(item.photoUrl || null)}
-                            aria-label="查看喂养记录照片"
-                            className="h-7 w-7 overflow-hidden rounded-lg border border-[#dcc9a4] bg-[#f4ead5] shadow-2xs transition-transform active:scale-95"
+                            onClick={() => onDeleteFeeding(item.id)}
+                            aria-label="删除喂养记录"
+                            className="flex h-6 w-6 items-center justify-center rounded-md text-[#b2a18c] opacity-65 transition-colors hover:bg-rose-50 hover:text-rose-600 hover:opacity-100"
                           >
-                            <img
-                              src={item.photoUrl}
-                              alt="喂养照片"
-                              className="h-full w-full object-cover"
-                            />
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
-                        )}
-                        <span className="rounded-full bg-[#efe4ce] px-2.5 py-0.5 typo-badge text-[#6d5f4e]">
-                          {item.recorder || '妈妈'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteFeeding(item.id)}
-                          aria-label="删除喂养记录"
-                          className="flex h-6 w-6 items-center justify-center rounded-md text-[#b2a18c] opacity-65 transition-colors hover:bg-rose-50 hover:text-rose-600 hover:opacity-100"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </section>
           </div>
 

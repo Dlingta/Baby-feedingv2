@@ -32,6 +32,22 @@ function mergeDeletedMaps(
   return merged;
 }
 
+function hasDehydratedPhotoRef(item: unknown): boolean {
+  if (!item || typeof item !== 'object') return false;
+  const rec = item as { photoUrl?: unknown; photos?: unknown; casePhotos?: unknown };
+  if (typeof rec.photoUrl === 'string' && rec.photoUrl.startsWith('sync-img://')) return true;
+  if (Array.isArray(rec.photos) && rec.photos.some((p) => typeof p === 'string' && p.startsWith('sync-img://'))) {
+    return true;
+  }
+  if (
+    Array.isArray(rec.casePhotos) &&
+    rec.casePhotos.some((p) => typeof p === 'string' && p.startsWith('sync-img://'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function mergeCollectionById<T extends { id: string; updatedAt?: string }>(
   localItems: T[],
   remoteItems: T[],
@@ -52,7 +68,10 @@ function mergeCollectionById<T extends { id: string; updatedAt?: string }>(
       map.set(item.id, item);
       return;
     }
-    if (itemTs > toTs(existing.updatedAt)) {
+    const existingTs = toTs(existing.updatedAt);
+    if (itemTs > existingTs) {
+      map.set(item.id, item);
+    } else if (itemTs === existingTs && hasDehydratedPhotoRef(existing) && !hasDehydratedPhotoRef(item)) {
       map.set(item.id, item);
     }
   };

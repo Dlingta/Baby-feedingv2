@@ -39,6 +39,7 @@ import {
 import { mergePlanetStates } from './utils/stateMerge';
 import {
   computeStateDiff,
+  detachPhotosFromState,
   getStoredFamilyCode,
   getSupabaseEnvDiagnostics,
   hydrateRemotePayload,
@@ -79,6 +80,13 @@ const normalizeStateAssetPaths = (appState: PlanetAppState): PlanetAppState => (
           : item.casePhotos,
       }))
     : appState.illnesses,
+  feedings: Array.isArray(appState.feedings)
+    ? appState.feedings.map((item) =>
+        typeof item.photoUrl === 'string'
+          ? { ...item, photoUrl: normalizeAssetPath(item.photoUrl) }
+          : item
+      )
+    : appState.feedings,
 });
 
 const sortDiariesDesc = (diaries: DiaryEntry[]): DiaryEntry[] =>
@@ -249,6 +257,7 @@ export default function App() {
   const [homeForceEmpty, setHomeForceEmpty] = useState(false);
   const [diaryMode, setDiaryMode] = useState<DiaryViewMode>('list');
   const [feedingMode, setFeedingMode] = useState<FeedingViewMode>('timeline');
+  const [feedingSelectedDate, setFeedingSelectedDate] = useState<string>(() => getTodayDateStr());
   const [growthMode, setGrowthMode] = useState<GrowthViewMode>(() => {
     const hash = typeof window !== 'undefined' ? window.location.hash : '';
     if (hash === '#/growth/assessment') return 'assessment';
@@ -375,7 +384,13 @@ export default function App() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
-      // ignore storage quota errors
+      // Safari localStorage 接近 5MB 上限时，先将大图转为轻量引用再保存，确保喂养/日记等文字记录绝不丢失
+      try {
+        const { lightweightState } = detachPhotosFromState(state);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(lightweightState));
+      } catch {
+        // ignore storage quota errors
+      }
     }
   }, [state]);
 
@@ -499,25 +514,46 @@ export default function App() {
         if (pulled.found && pulled.data) {
           const remoteHydrated = hydrateRemoteState(pulled.data);
           if (!isRemoteOlderThanLastPush(pulled.updatedAt)) {
-            const nextState = opts.isInitialAttach
-              ? remoteHydrated
-              : mergePlanetStates(stateRef.current, remoteHydrated).state;
-            const diff = computeStateDiff(stateRef.current, nextState);
-            if (diff.hasChanges) {
+            // 始终与本机记录按 ID + updatedAt 无损合并，防止本机离线新增/刚补录的记录在刷新时被云端旧快照覆盖
+            const merged = mergePlanetStates(stateRef.current, remoteHydrated);
+            const nextState = merged.state;
+            const localDiff = computeStateDiff(stateRef.current, nextState);
+            const cloudDiff = computeStateDiff(remoteHydrated, nextState);
+
+            if (localDiff.hasChanges) {
               suppressNextSupabasePushRef.current = true;
               stateRef.current = nextState;
               setState(nextState);
               setSupabaseLastSyncSummary(
-                `增量拉取：${diff.summaryText}${
+                `增量拉取：${localDiff.summaryText}${
                   pulled.downloadedPhotoCount > 0 ? `（新图 ${pulled.downloadedPhotoCount} 张）` : ''
                 }`
               );
             }
-            lastSyncedStateRef.current = nextState;
+
+            // 如果本机有云端尚未收录的记录，自动轻量化补传到云端
+            if (cloudDiff.hasChanges) {
+              const stamp = new Date().toISOString();
+              lastPushedUpdatedAtRef.current = stamp;
+              const pushRes = await pushFamilySync(familyCode, nextState, stamp);
+              if (cancelled) return;
+              const synced = pushRes.optimizedState || nextState;
+              if (pushRes.optimizedState) {
+                suppressNextSupabasePushRef.current = true;
+                stateRef.current = pushRes.optimizedState;
+                setState(pushRes.optimizedState);
+              }
+              lastSyncedStateRef.current = synced;
+              hasPendingLocalPushRef.current = false;
+              setSupabaseLastSyncedAt(stamp);
+            } else {
+              lastSyncedStateRef.current = nextState;
+              setSupabaseLastSyncedAt(pulled.updatedAt || new Date().toISOString());
+            }
           } else {
             lastSyncedStateRef.current = stateRef.current;
+            setSupabaseLastSyncedAt(pulled.updatedAt || new Date().toISOString());
           }
-          setSupabaseLastSyncedAt(pulled.updatedAt || new Date().toISOString());
           initialPullDoneForCodeRef.current = familyCode;
         } else if (opts.pushIfEmpty) {
           const stamp = new Date().toISOString();
@@ -1496,6 +1532,8 @@ export default function App() {
                 state={state}
                 currentRecorder={currentRecorder}
                 mode={feedingMode}
+                selectedDate={feedingSelectedDate}
+                onChangeSelectedDate={setFeedingSelectedDate}
                 showSlotTag={showSlotTag}
                 onChangeMode={setFeedingMode}
                 onBackHome={() => handleNavigateTab('home')}
