@@ -5,7 +5,35 @@ export type PaperLogItemType =
   | 'breast_bottle' // 瓶喂母乳
   | 'breast_direct' // 亲喂
   | 'poop'          // 大便
-  | 'pee';          // 小便
+  | 'pee'           // 小便
+  | 'supplement'    // 营养素/补剂（AD/D3/DHA/益生菌/铁剂/乳糖酶等）
+  | 'water';        // 喝水/温水
+
+export type PaperLogCategory = 'feeding' | 'diaper' | 'supplement';
+
+export function getPaperLogCategory(type: PaperLogItemType): PaperLogCategory {
+  if (type === 'poop' || type === 'pee') return 'diaper';
+  if (type === 'supplement' || type === 'water') return 'supplement';
+  return 'feeding';
+}
+
+export interface SupplementPreset {
+  name: string;
+  shortLabel: string;
+  defaultDosage: string;
+  isWater?: boolean;
+  defaultWaterMl?: number;
+}
+
+export const COMMON_SUPPLEMENT_PRESETS: SupplementPreset[] = [
+  { name: '维生素AD', shortLabel: 'AD', defaultDosage: '1粒' },
+  { name: '维生素D3', shortLabel: 'D3', defaultDosage: '1粒' },
+  { name: 'DHA', shortLabel: 'DHA', defaultDosage: '1粒' },
+  { name: '益生菌', shortLabel: '益生菌', defaultDosage: '1袋' },
+  { name: '铁剂', shortLabel: '铁剂', defaultDosage: '1次' },
+  { name: '乳糖酶', shortLabel: '乳糖酶', defaultDosage: '1次' },
+  { name: '饮水', shortLabel: '喝水', defaultDosage: '20ml', isWater: true, defaultWaterMl: 20 },
+];
 
 export interface PaperLogDraft {
   id: string;
@@ -15,8 +43,12 @@ export interface PaperLogDraft {
   dayOffset?: number;
   time: string; // HH:mm
   type: PaperLogItemType;
-  /** 配方奶/瓶喂母乳 -> ml；亲喂 -> 分钟；大便/小便 -> 次 */
+  /** 配方奶/瓶喂母乳/喝水 -> ml；亲喂 -> 分钟；大便/小便/营养素 -> 次 */
   value: number;
+  /** 营养素具体名称（如 维生素AD、维生素D3、DHA、益生菌、铁剂、乳糖酶） */
+  itemName?: string;
+  /** 营养素剂量描述（如 1粒、1袋、4滴、1次） */
+  dosage?: string;
   note?: string;
   rawLine?: string;
 }
@@ -179,6 +211,28 @@ export const PAPER_LOG_TYPE_LIST: PaperLogTypeMeta[] = [
     step: 1,
     badgeClass: 'bg-[#e0f7fa] text-[#0e7490] border-[#67e8f9]',
     activeChipClass: 'bg-[#0891b2] text-white border-[#0e7490]',
+  },
+  {
+    type: 'supplement',
+    label: '营养素',
+    unit: '次',
+    defaultValue: 1,
+    min: 1,
+    max: 10,
+    step: 1,
+    badgeClass: 'bg-[#ede9fe] text-[#5b21b6] border-[#c4b5fd]',
+    activeChipClass: 'bg-[#7c3aed] text-white border-[#6d28d9]',
+  },
+  {
+    type: 'water',
+    label: '喝水',
+    unit: 'ml',
+    defaultValue: 20,
+    min: 5,
+    max: 300,
+    step: 5,
+    badgeClass: 'bg-[#dbeafe] text-[#1d4ed8] border-[#93c5fd]',
+    activeChipClass: 'bg-[#2563eb] text-white border-[#1d4ed8]',
   },
 ];
 
@@ -547,10 +601,32 @@ export function convertPaperDraftsToFeedingRecords(
       };
     }
 
+    if (draft.type === 'pee') {
+      return {
+        ...base,
+        type: 'pee',
+        count: Math.max(1, Math.round(draft.value || 1)),
+        note: customNote || '拍照识别导入',
+      };
+    }
+
+    if (draft.type === 'water') {
+      const waterMl = Math.max(5, Math.round(draft.value || 20));
+      return {
+        ...base,
+        type: 'supplement',
+        foodName: '饮水',
+        foodAmount: `${waterMl}ml`,
+        note: customNote || '拍照识别导入',
+      };
+    }
+
+    // supplement (AD / D3 / DHA / 益生菌 / 铁剂 / 乳糖酶等)
     return {
       ...base,
-      type: 'pee',
-      count: Math.max(1, Math.round(draft.value || 1)),
+      type: 'supplement',
+      foodName: draft.itemName?.trim() || '维生素AD',
+      foodAmount: draft.dosage?.trim() || `${Math.max(1, Math.round(draft.value || 1))}次`,
       note: customNote || '拍照识别导入',
     };
   });

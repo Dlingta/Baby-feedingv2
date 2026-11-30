@@ -903,6 +903,20 @@ export default function App() {
     }));
   };
 
+  const handleUpdateFeeding = (record: FeedingRecord) => {
+    hapticSuccess();
+    const stamped: FeedingRecord = {
+      ...record,
+      recorder: record.recorder || currentRecorder,
+      updatedAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      feedings: prev.feedings.map((f) => (f.id === stamped.id ? stamped : f)),
+      syncMeta: stampMeta(prev),
+    }));
+  };
+
   const handleDeleteFeeding = (id: string) => {
     hapticTap();
     setState((prev) => ({
@@ -1539,6 +1553,7 @@ export default function App() {
                 onBackHome={() => handleNavigateTab('home')}
                 onAddFeeding={handleAddFeeding}
                 onAddFeedings={handleAddFeedings}
+                onUpdateFeeding={handleUpdateFeeding}
                 onDeleteFeeding={handleDeleteFeeding}
               />
             )}

@@ -10,9 +10,18 @@ const VALID_TYPES = new Set([
   'breast_direct',
   'poop',
   'pee',
+  'supplement',
+  'water',
 ] as const);
 
-type RecognizedRecordType = 'formula' | 'breast_bottle' | 'breast_direct' | 'poop' | 'pee';
+type RecognizedRecordType =
+  | 'formula'
+  | 'breast_bottle'
+  | 'breast_direct'
+  | 'poop'
+  | 'pee'
+  | 'supplement'
+  | 'water';
 
 export interface RecognizedPaperRecord {
   date: string | null;
@@ -22,6 +31,8 @@ export interface RecognizedPaperRecord {
   amountMl: number | null;
   durationMin: number | null;
   count: number | null;
+  itemName: string | null;
+  dosage: string | null;
   note: string;
 }
 
@@ -57,12 +68,24 @@ function timeToMinutes(hhmm: string): number {
 
 function buildRecognitionPrompt(referenceDate: string): string {
   const refYear = referenceDate.slice(0, 4);
-  return `请仔细识别图片中保姆或家人手写的纸质宝宝喂养记录，按纸面上从上到下的书写顺序列出所有喂奶和大小便事件。如果同一行同时写了喂奶和大小便，请拆分成两条独立记录。
+  return `请仔细识别图片中保姆或家人手写的纸质宝宝喂养记录，按纸面上从上到下的书写顺序，完整提取三大类事件：①喂养（配方奶/母乳/亲喂）、②大小便（大便/小便）、③营养素与饮水（AD/D3/DHA/益生菌/铁剂/乳糖酶/喝水等）。如果同一行同时写了喂奶、大小便或营养剂（例如“9:00 配方120 + 乳糖酶 + 尿”），请拆分成多条独立记录。
 
-【日期识别要求（非常重要）】
+【日期与跨凌晨规则（非常重要）】
 1. 请务必先仔细扫描整张纸的顶部、左上角、右上角、页眉、标题行、日期栏以及每一行开头，寻找手写日期（例如：“11月25日”、“11.25”、“11/25”、“11-25”、“25号”、“25日”、“周三 11.25”、“2026.11.25”等）。
 2. 今天参考日期仅用于补全缺失的年份或月份（参考日期：${referenceDate}，参考年份：${refYear}）。若纸面只写了月和日（如 11.25），年份补全为 YYYY-MM-DD；如果纸面上确实完全没有写任何日期，sheetDate 和 date 必须填 null，绝对不要编造或照抄参考日期！
-3. 【跨凌晨/跨天规则】：纸质记录通常从某天早上（如 08:00/09:00）开始，一直记到深夜（22:00/23:30），接着跨过午夜 00:00 记到第二天凌晨（如 00:30、02:00、04:30、06:00）。当时间从晚上跨过 00:00 进入次日凌晨时，请将这些凌晨条目的 dayOffset 设为 1（若已知 sheetDate，同时将 date 顺延加 1 天）；起始当天的条目 dayOffset 设为 0。
+3. 纸质记录常从某天早上（如 08:00/09:00）一直记到深夜（22:00/23:30），再跨过午夜 00:00 记到次日凌晨（如 00:30、02:00、04:30、06:00）。当时间从晚上跨过 00:00 进入次日凌晨时，请将这些凌晨条目的 dayOffset 设为 1（若已知 sheetDate，同时将 date 顺延加 1 天）；起始当天条目 dayOffset 设为 0。
+
+【营养素与饮水专项识别（切勿遗漏）】
+- 请特别留意行内、行尾、页眉、角落或汇总栏里手写或打勾（✓）的营养剂与喝水记录：
+  · 维生素AD（常写为 AD、伊可新、维AD）-> type:"supplement", itemName:"维生素AD"
+  · 维生素D3（常写为 D3、VD、维D、星鲨/Ddrops）-> type:"supplement", itemName:"维生素D3"
+  · DHA（常写为 DHA、藻油）-> type:"supplement", itemName:"DHA"
+  · 益生菌（常写为 益生菌、妈咪爱、拜奥、康萃乐）-> type:"supplement", itemName:"益生菌"
+  · 铁剂（常写为 铁剂、铁、补铁、右旋糖酐铁）-> type:"supplement", itemName:"铁剂"
+  · 乳糖酶（常写为 乳糖酶、滴乳糖酶）-> type:"supplement", itemName:"乳糖酶"
+  · 其他补剂（如 钙、锌、西甲硅油、维C 等）-> type:"supplement", itemName 填具体名称
+  · 喝水/喂水（常写为 水、温水、喝水、白开水、喂水 20ml）-> type:"water", amountMl 填毫升数（未写具体数字填 null）
+- 如果某个营养素写在角落或汇总栏且旁边没有写具体时间，time 填 null，dayOffset 填 0。
 
 请严格仅返回如下 JSON 对象格式，不要输出任何其他解释文字：
 {
@@ -76,19 +99,23 @@ function buildRecognitionPrompt(referenceDate: string): string {
       "amountMl": 120,
       "durationMin": null,
       "count": null,
+      "itemName": null,
+      "dosage": null,
       "note": ""
     }
   ]
 }
 字段说明：
-- sheetDate: 纸面识别到的起始日期 "YYYY-MM-DD"，若纸面完全没写日期则填 null
-- date: 该条记录对应的 "YYYY-MM-DD"，跨凌晨的次日记录应加 1 天；纸面没写日期填 null
+- sheetDate: 纸面识别到的起始日期 "YYYY-MM-DD"，完全没写日期填 null
+- date: 该条记录对应的 "YYYY-MM-DD"，跨凌晨次日记录加 1 天；纸面没写日期填 null
 - dayOffset: 0 表示起始当天，1 表示跨过午夜进入次日凌晨
-- time: 24小时制 "HH:mm"（注意识别上午/下午/晚上/凌晨，如晚上9点记为 21:00，凌晨2点记为 02:00）
-- type: formula(配方奶) | breast_bottle(瓶喂母乳) | breast_direct(亲喂) | poop(大便) | pee(小便)
-- amountMl: 仅配方奶/瓶喂母乳填毫升数字，其余为 null
+- time: 24小时制 "HH:mm"（注意区分下午/晚上/凌晨；若角落打勾补剂无具体时间可填 null）
+- type: formula(配方奶) | breast_bottle(瓶喂母乳) | breast_direct(亲喂) | poop(大便) | pee(小便) | supplement(营养素/补剂) | water(喝水/温水)
+- amountMl: 配方奶/瓶喂母乳/喝水填毫升数字，其余为 null
 - durationMin: 仅亲喂填分钟数，其余为 null
 - count: 仅大小便填次数（未写默认 1），其余为 null
+- itemName: 仅 supplement 填名称（如 "维生素AD"、"维生素D3"、"DHA"、"益生菌"、"铁剂"、"乳糖酶"），其余为 null
+- dosage: 仅 supplement 填剂量（如 "1粒"、"1袋"、"4滴"、"1次"），其余为 null
 - note: 可选备注如“吐奶”“偏稀”`;
 }
 
@@ -245,9 +272,10 @@ function normalizeDate(raw: unknown, referenceDate: string): string | null {
   return null;
 }
 
-function normalizeTime(raw: unknown): string {
-  if (typeof raw !== 'string') return '08:00';
+function normalizeTimeNullable(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
   const rawStr = raw.trim();
+  if (!rawStr || /^(null|none|unknown|未知|无)$/i.test(rawStr)) return null;
   const isPm = /(?:下午|午后|傍晚|晚上|夜间|pm)/i.test(rawStr);
   const isMidnight = /(?:凌晨|半夜)/i.test(rawStr);
   const normalized = rawStr
@@ -257,7 +285,7 @@ function normalizeTime(raw: unknown): string {
   const match = normalized.match(/(\d{1,2}):(\d{1,2})/);
   if (!match) {
     const hourOnly = normalized.match(/(\d{1,2})/);
-    if (!hourOnly) return '08:00';
+    if (!hourOnly) return null;
     let hh = Math.min(23, Math.max(0, parseInt(hourOnly[1], 10) || 0));
     if (isPm && hh >= 1 && hh <= 11) hh += 12;
     if (isMidnight && hh === 12) hh = 0;
@@ -268,6 +296,21 @@ function normalizeTime(raw: unknown): string {
   if (isPm && hh >= 1 && hh <= 11) hh += 12;
   if (isMidnight && hh === 12) hh = 0;
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function normalizeSupplementName(rawName: unknown, note: string): string {
+  const combined = `${typeof rawName === 'string' ? rawName : ''} ${note}`.trim();
+  if (/乳糖酶/i.test(combined)) return '乳糖酶';
+  if (/益生菌|妈咪爱|拜奥|康萃乐|合生元/i.test(combined)) return '益生菌';
+  if (/铁剂|补铁|右旋糖酐铁|铁滴/i.test(combined)) return '铁剂';
+  if (/DHA|藻油/i.test(combined)) return 'DHA';
+  if (/维生素?\s*AD|伊可新|\bAD\b/i.test(combined)) return '维生素AD';
+  if (/维生素?\s*D3|\bD3\b|\bVD\b|维D|星鲨|Ddrops/i.test(combined)) return '维生素D3';
+  if (/钙/i.test(combined)) return '钙剂';
+  if (/锌/i.test(combined)) return '锌剂';
+  if (/西甲硅油/i.test(combined)) return '西甲硅油';
+  const cleaned = typeof rawName === 'string' ? rawName.trim().slice(0, 24) : '';
+  return cleaned || '维生素AD';
 }
 
 function toPositiveNumber(raw: unknown, min: number, max: number): number | null {
@@ -305,17 +348,20 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
   interface IntermediateRecord {
     rawDate: string | null;
     explicitOffset: number | null;
+    hasExplicitTime: boolean;
     time: string;
     type: RecognizedRecordType;
     amountMl: number | null;
     durationMin: number | null;
     count: number | null;
+    itemName: string | null;
+    dosage: string | null;
     note: string;
   }
 
   const intermediate: IntermediateRecord[] = [];
 
-  for (const item of arr.slice(0, 40)) {
+  for (const item of arr.slice(0, 50)) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     const rawType = typeof rec.type === 'string' ? rec.type.trim() : '';
@@ -324,7 +370,9 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
 
     const rawDate = normalizeDate(rec.date, referenceDate);
     const explicitOffset = parseExplicitDayOffset(rec);
-    const time = normalizeTime(rec.time);
+    const parsedTime = normalizeTimeNullable(rec.time);
+    const hasExplicitTime = parsedTime !== null;
+    const time = parsedTime ?? '09:00';
     const note = typeof rec.note === 'string' ? rec.note.trim().slice(0, 80) : '';
 
     if (type === 'formula' || type === 'breast_bottle') {
@@ -332,11 +380,14 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
       intermediate.push({
         rawDate,
         explicitOffset,
+        hasExplicitTime,
         time,
         type,
         amountMl,
         durationMin: null,
         count: null,
+        itemName: null,
+        dosage: null,
         note,
       });
     } else if (type === 'breast_direct') {
@@ -344,11 +395,52 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
       intermediate.push({
         rawDate,
         explicitOffset,
+        hasExplicitTime,
         time,
         type,
         amountMl: null,
         durationMin,
         count: null,
+        itemName: null,
+        dosage: null,
+        note,
+      });
+    } else if (type === 'water') {
+      const amountMl = toPositiveNumber(rec.amountMl, 5, 300) ?? 20;
+      intermediate.push({
+        rawDate,
+        explicitOffset,
+        hasExplicitTime,
+        time,
+        type,
+        amountMl,
+        durationMin: null,
+        count: null,
+        itemName: '饮水',
+        dosage: `${amountMl}ml`,
+        note,
+      });
+    } else if (type === 'supplement') {
+      const itemName = normalizeSupplementName(rec.itemName, note);
+      const rawDosage =
+        typeof rec.dosage === 'string' && rec.dosage.trim() ? rec.dosage.trim().slice(0, 20) : null;
+      const defaultDosage =
+        itemName === '益生菌'
+          ? '1袋'
+          : itemName === '乳糖酶' || itemName === '铁剂'
+          ? '1次'
+          : '1粒';
+      intermediate.push({
+        rawDate,
+        explicitOffset,
+        hasExplicitTime,
+        time,
+        type,
+        amountMl: null,
+        durationMin: null,
+        count: null,
+        itemName,
+        dosage: rawDosage || defaultDosage,
         note,
       });
     } else {
@@ -356,11 +448,14 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
       intermediate.push({
         rawDate,
         explicitOffset,
+        hasExplicitTime,
         time,
         type,
         amountMl: null,
         durationMin: null,
         count,
+        itemName: null,
+        dosage: null,
         note,
       });
     }
@@ -377,6 +472,23 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
   let maxMinsInCurrentDay = -1;
 
   const result: RecognizedPaperRecord[] = intermediate.map((item) => {
+    // 纸张角落/底部的无时间营养素打卡（如 AD ✓ DHA ✓）默认归入起始当天，不干扰跨凌晨推进
+    if (!item.hasExplicitTime && (item.type === 'supplement' || item.type === 'water')) {
+      const rowOffset = item.explicitOffset ?? 0;
+      return {
+        date: baseDate ? shiftYmd(baseDate, rowOffset) : null,
+        dayOffset: rowOffset,
+        time: item.time,
+        type: item.type,
+        amountMl: item.amountMl,
+        durationMin: item.durationMin,
+        count: item.count,
+        itemName: item.itemName,
+        dosage: item.dosage,
+        note: item.note,
+      };
+    }
+
     const mins = timeToMinutes(item.time);
     let advancedThisRow = false;
 
@@ -420,6 +532,8 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
       amountMl: item.amountMl,
       durationMin: item.durationMin,
       count: item.count,
+      itemName: item.itemName,
+      dosage: item.dosage,
       note: item.note,
     };
   });

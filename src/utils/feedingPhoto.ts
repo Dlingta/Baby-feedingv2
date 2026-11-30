@@ -21,6 +21,8 @@ interface ApiRecognizedItem {
   amountMl?: unknown;
   durationMin?: unknown;
   count?: unknown;
+  itemName?: unknown;
+  dosage?: unknown;
   note?: unknown;
 }
 
@@ -36,6 +38,8 @@ const VALID_TYPES = new Set<PaperLogItemType>([
   'breast_direct',
   'poop',
   'pee',
+  'supplement',
+  'water',
 ]);
 
 /**
@@ -196,12 +200,29 @@ export async function recognizeFeedingPhotoViaApi(
       const note = typeof item.note === 'string' ? item.note.trim().slice(0, 80) : '';
 
       let value = 1;
+      let itemName: string | undefined;
+      let dosage: string | undefined;
+
       if (type === 'formula') {
         value = toSafeNum(item.amountMl, 120, 10, 450);
       } else if (type === 'breast_bottle') {
         value = toSafeNum(item.amountMl, 100, 10, 450);
       } else if (type === 'breast_direct') {
         value = toSafeNum(item.durationMin, 15, 1, 90);
+      } else if (type === 'water') {
+        value = toSafeNum(item.amountMl, 20, 5, 300);
+        itemName = '饮水';
+        dosage = `${value}ml`;
+      } else if (type === 'supplement') {
+        value = toSafeNum(item.count, 1, 1, 10);
+        itemName =
+          typeof item.itemName === 'string' && item.itemName.trim()
+            ? item.itemName.trim().slice(0, 24)
+            : '维生素AD';
+        dosage =
+          typeof item.dosage === 'string' && item.dosage.trim()
+            ? item.dosage.trim().slice(0, 20)
+            : '1次';
       } else {
         value = toSafeNum(item.count, 1, 1, 20);
       }
@@ -218,11 +239,17 @@ export async function recognizeFeedingPhotoViaApi(
         time,
         type,
         value,
+        itemName,
+        dosage,
         note,
       });
     });
 
-    const normalizedDrafts = applyCrossMidnightRollover(drafts, detectedDate);
+    // 若后端已给出明确 dayOffset，保留后端分组；否则由前端兜底推断跨凌晨
+    const hasServerOffsets = drafts.some((d) => typeof d.dayOffset === 'number');
+    const normalizedDrafts = hasServerOffsets
+      ? drafts.map((d) => ({ ...d, dayOffset: d.dayOffset ?? 0 }))
+      : applyCrossMidnightRollover(drafts, detectedDate);
 
     return { drafts: normalizedDrafts, detectedDate };
   } catch (err) {

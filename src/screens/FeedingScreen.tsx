@@ -26,6 +26,7 @@ import {
   PaperLogScanSheet,
   PaperScanSheetStatus,
 } from '../components/PaperLogScanSheet';
+import { FeedingEditSheet } from '../components/FeedingEditSheet';
 import {
   processFeedingPhotoFile,
   recognizeFeedingPhotoViaApi,
@@ -48,6 +49,7 @@ interface FeedingScreenProps {
   onBackHome: () => void;
   onAddFeeding: (record: FeedingRecord) => void;
   onAddFeedings?: (records: FeedingRecord[]) => void;
+  onUpdateFeeding?: (record: FeedingRecord) => void;
   onDeleteFeeding: (id: string) => void;
 }
 
@@ -89,6 +91,7 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
   onBackHome,
   onAddFeeding,
   onAddFeedings,
+  onUpdateFeeding,
   onDeleteFeeding,
 }) => {
   const todayStr = getTodayDateStr();
@@ -144,6 +147,7 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
   const [paperScanError, setPaperScanError] = useState<string | null>(null);
   const [importToast, setImportToast] = useState<string | null>(null);
   const [lightboxPhotoUrl, setLightboxPhotoUrl] = useState<string | null>(null);
+  const [editingFeeding, setEditingFeeding] = useState<FeedingRecord | null>(null);
   const aiScanCameraInputRef = useRef<HTMLInputElement>(null);
   const aiScanAlbumInputRef = useRef<HTMLInputElement>(null);
   const aiScanRequestIdRef = useRef(0);
@@ -264,6 +268,27 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
         },
         { poop: 0, pee: 0 }
       );
+  }, [state.feedings, selectedDate, isEmptyView]);
+
+  const daySupplementSummary = useMemo(() => {
+    if (isEmptyView) return [] as { name: string; count: number; isWater: boolean; totalMl: number }[];
+    const map = new Map<string, { name: string; count: number; isWater: boolean; totalMl: number }>();
+    for (const item of state.feedings) {
+      if (item.date !== selectedDate || item.type !== 'supplement') continue;
+      const rawName = (item.foodName || '维生素AD').trim();
+      const isWater = /饮水|喝水|温水|白开水/.test(rawName);
+      const key = isWater ? '饮水' : rawName;
+      const mlMatch = (item.foodAmount || '').match(/(\d+)/);
+      const mlVal = isWater && mlMatch ? parseInt(mlMatch[1], 10) || 0 : 0;
+      const prev = map.get(key);
+      if (prev) {
+        prev.count += 1;
+        prev.totalMl += mlVal;
+      } else {
+        map.set(key, { name: key, count: 1, isWater, totalMl: mlVal });
+      }
+    }
+    return Array.from(map.values());
   }, [state.feedings, selectedDate, isEmptyView]);
 
   const triggerAiScanCamera = () => {
@@ -546,7 +571,11 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
       return `辅食 ${item.foodName || '米粉'} ${item.foodAmount || ''}`.trim();
     }
     if (item.type === 'supplement') {
-      return `营养品 ${item.foodName || '维生素AD'} ${item.foodAmount || ''}`.trim();
+      const name = (item.foodName || '维生素AD').trim();
+      if (/饮水|喝水|温水|白开水/.test(name)) {
+        return `饮水 ${item.foodAmount || ''}`.trim();
+      }
+      return `营养素 ${name} ${item.foodAmount || ''}`.trim();
     }
     if (item.type === 'poop') {
       return `大便 ${item.count ?? 1}次`;
@@ -1005,7 +1034,7 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                     <div className="flex flex-1 gap-1 overflow-x-auto no-scrollbar">
                       {(dewSubType === 'solids'
                         ? ['菠菜泥', '米粉', '南瓜泥']
-                        : ['维生素AD', '维生素D3', '益生菌']
+                        : ['维生素AD', '维生素D3', 'DHA', '益生菌', '铁剂', '乳糖酶', '饮水']
                       ).map((chip) => (
                         <button
                           key={chip}
@@ -1698,21 +1727,40 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                 </div>
               </div>
 
-              {/* 当日大小便统计摘要（有记录时展示） */}
-              {(dayDiaperSummary.poop > 0 || dayDiaperSummary.pee > 0) && !showAllRecords && (
-                <div className="mb-2.5 flex flex-wrap items-center gap-1.5 px-1">
-                  {dayDiaperSummary.poop > 0 && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-[#dfc39a] bg-[#f7ead4] px-2.5 py-0.5 text-[11px] font-semibold text-[#7c3f0e]">
-                      大便 {dayDiaperSummary.poop} 次
-                    </span>
-                  )}
-                  {dayDiaperSummary.pee > 0 && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-[#a9dcf0] bg-[#e2f5fc] px-2.5 py-0.5 text-[11px] font-semibold text-[#0b7296]">
-                      小便 {dayDiaperSummary.pee} 次
-                    </span>
-                  )}
-                </div>
-              )}
+              {/* 当日大小便与营养素到位统计摘要（有记录时展示） */}
+              {(dayDiaperSummary.poop > 0 ||
+                dayDiaperSummary.pee > 0 ||
+                daySupplementSummary.length > 0) &&
+                !showAllRecords && (
+                  <div className="mb-2.5 flex flex-wrap items-center gap-1.5 px-1">
+                    {dayDiaperSummary.poop > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[#dfc39a] bg-[#f7ead4] px-2.5 py-0.5 text-[11px] font-semibold text-[#7c3f0e]">
+                        大便 {dayDiaperSummary.poop} 次
+                      </span>
+                    )}
+                    {dayDiaperSummary.pee > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[#a9dcf0] bg-[#e2f5fc] px-2.5 py-0.5 text-[11px] font-semibold text-[#0b7296]">
+                        小便 {dayDiaperSummary.pee} 次
+                      </span>
+                    )}
+                    {daySupplementSummary.map((supp) => (
+                      <span
+                        key={supp.name}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                          supp.isWater
+                            ? 'border-blue-200 bg-blue-50 text-blue-700'
+                            : 'border-violet-200 bg-violet-50 text-violet-700'
+                        }`}
+                      >
+                        {supp.isWater
+                          ? `饮水 ${supp.totalMl > 0 ? `${supp.totalMl}ml` : `${supp.count}次`}`
+                          : supp.count > 1
+                          ? `${supp.name} ×${supp.count}`
+                          : `✓ ${supp.name}`}
+                      </span>
+                    ))}
+                  </div>
+                )}
 
               {/* 当前日期无记录但历史日期有补录记录时的清晰引导（不会误显示全空！） */}
               {dayFeedings.length === 0 ? (
@@ -1773,30 +1821,37 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                         />
 
                         <div className="flex min-w-0 flex-1 items-center gap-2">
-                          <div className="flex shrink-0 flex-col items-start">
-                            {showAllRecords && (
-                              <span className="font-typewriter text-[10px] font-bold leading-none text-[#9a7230] tabular-nums">
-                                {item.date.slice(5).replace('-', '.')}
+                          <button
+                            type="button"
+                            onClick={() => setEditingFeeding(item)}
+                            className="flex min-w-0 flex-1 items-center gap-2 rounded-xl py-0.5 text-left transition-colors hover:bg-[#f5ebd6]/70 active:scale-[0.99]"
+                            aria-label={`修改 ${item.time} ${formatRecordSummary(item)}`}
+                          >
+                            <div className="flex shrink-0 flex-col items-start">
+                              {showAllRecords && (
+                                <span className="font-typewriter text-[10px] font-bold leading-none text-[#9a7230] tabular-nums">
+                                  {item.date.slice(5).replace('-', '.')}
+                                </span>
+                              )}
+                              <span className="w-[42px] font-typewriter typo-item-title text-[#1c2d50] tabular-nums">
+                                {item.time}
                               </span>
-                            )}
-                            <span className="w-[42px] font-typewriter typo-item-title text-[#1c2d50] tabular-nums">
-                              {item.time}
-                            </span>
-                          </div>
-
-                          {renderFeedingIcon(item.type)}
-
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate typo-item-title text-[#182848]">
-                              {formatRecordSummary(item)}
                             </div>
-                            {item.note && (
-                              <div className="truncate typo-meta text-[#7a6f62]">{item.note}</div>
-                            )}
-                          </div>
+
+                            {renderFeedingIcon(item.type)}
+
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate typo-item-title text-[#182848]">
+                                {formatRecordSummary(item)}
+                              </div>
+                              {item.note && (
+                                <div className="truncate typo-meta text-[#7a6f62]">{item.note}</div>
+                              )}
+                            </div>
+                          </button>
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-1">
                           {item.photoUrl && (
                             <button
                               type="button"
@@ -1811,14 +1866,22 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                               />
                             </button>
                           )}
-                          <span className="rounded-full bg-[#efe4ce] px-2.5 py-0.5 typo-badge text-[#6d5f4e]">
+                          <span className="rounded-full bg-[#efe4ce] px-2 py-0.5 typo-badge text-[#6d5f4e]">
                             {item.recorder || '妈妈'}
                           </span>
                           <button
                             type="button"
+                            onClick={() => setEditingFeeding(item)}
+                            aria-label="修改喂养记录"
+                            className="flex h-6 w-6 items-center justify-center rounded-md text-[#8b7964] opacity-80 transition-colors hover:bg-amber-100 hover:text-[#9a5c0f] hover:opacity-100 active:scale-90"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => onDeleteFeeding(item.id)}
                             aria-label="删除喂养记录"
-                            className="flex h-6 w-6 items-center justify-center rounded-md text-[#b2a18c] opacity-65 transition-colors hover:bg-rose-50 hover:text-rose-600 hover:opacity-100"
+                            className="flex h-6 w-6 items-center justify-center rounded-md text-[#b2a18c] opacity-65 transition-colors hover:bg-rose-50 hover:text-rose-600 hover:opacity-100 active:scale-90"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -1846,6 +1909,38 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
           </div>
         </div>
       )}
+
+      {/* 单条喂养记录编辑抽屉（点击时间线任意一条或编辑图标呼出，支持对照当天纸质原图微调） */}
+      <FeedingEditSheet
+        record={editingFeeding}
+        referencePhotoUrl={
+          editingFeeding
+            ? editingFeeding.photoUrl ||
+              state.feedings.find((f) => f.date === editingFeeding.date && f.photoUrl)?.photoUrl ||
+              null
+            : null
+        }
+        recorders={state.profile.recorders}
+        onClose={() => setEditingFeeding(null)}
+        onSave={(updated) => {
+          const prevDate = editingFeeding?.date;
+          if (onUpdateFeeding) {
+            onUpdateFeeding(updated);
+          }
+          setEditingFeeding(null);
+          if (updated.date !== prevDate) {
+            setSelectedDate(updated.date);
+            setShowAllRecords(false);
+            showToast(`已修改并移至 ${updated.date.slice(5).replace('-', '.')}`);
+          } else {
+            showToast('已保存这条喂养记录的修改');
+          }
+        }}
+        onDelete={(id) => {
+          onDeleteFeeding(id);
+          showToast('已删除这条喂养记录');
+        }}
+      />
 
       {/* 拍照识别纸质记录本：加载状态 & 可编辑核对卡片底部抽屉 */}
       <PaperLogScanSheet
