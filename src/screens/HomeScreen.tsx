@@ -111,10 +111,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       : 'text-[23px]';
 
   const todayDiariesCount = state.diaries.length;
-  const todayFeedingsCount = state.feedings.filter(
-    (f) => f.date === todayDate && f.type !== 'poop' && f.type !== 'pee'
-  ).length;
-  const hasTodayGrowth = state.growths.some((g) => g.date === todayDate);
+  const hasTodayFeeding = state.feedings.some((f) => f.date?.slice(0, 10) === todayDate);
+  const hasTodayGrowth = state.growths.some((g) => g.date?.slice(0, 10) === todayDate);
   const activatedCount = state.vaccines.filter((v) => v.status === 'activated').length;
   const nextVaccine =
     state.vaccines.find((v) => v.status === 'next') ||
@@ -348,8 +346,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     <span>喂养</span>
                     <span className="text-[8px] text-amber-200/80" aria-hidden="true">✦</span>
                   </div>
-                  <div className="text-[11.5px] font-bold text-white tabular-nums whitespace-nowrap">
-                    {todayFeedingsCount} 次
+                  <div className="text-[11.5px] font-bold text-white whitespace-nowrap">
+                    {hasTodayFeeding ? '已注入' : '待注入'}
                   </div>
                 </div>
               </button>
@@ -543,19 +541,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   </div>
                 </button>
 
-                {/* 2. 注入能量 -> 喂养 */}
+                {/* 2. 注入能量 -> 喂养（仅展示今日是否已注入能量） */}
                 <button
                   type="button"
                   onClick={() => onNavigate('feeding')}
-                  aria-label={`注入能量 ${todayFeedingsCount} 次`}
-                  className="flex h-full flex-col justify-end pb-[14%] pl-[16%] pr-[6%] transition-transform active:scale-95"
+                  aria-label={hasTodayFeeding ? '注入能量 今日已注入' : '注入能量 今日待注入'}
+                  className="flex h-full flex-col justify-end pb-[13%] pl-[8%] pr-[6%] transition-transform active:scale-95"
                 >
-                  <div className="flex items-baseline justify-center gap-0.5 tabular-nums text-[#0b1f4d]">
-                    <span className="text-[22px] typo-num leading-none tracking-tight">
-                      {todayFeedingsCount}
-                    </span>
-                    <span className="typo-meta font-semibold">次</span>
-                    <ChevronRight className="ml-0.5 h-3.5 w-3.5 self-center stroke-[2.4] text-[#9b8265]" />
+                  <div className="flex items-center justify-center">
+                    {hasTodayFeeding ? (
+                      <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-[#d8e6aa]/90 px-3 py-1 text-[12.5px] font-bold text-[#4a7c22] shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]">
+                        已注入 <Check className="h-3.5 w-3.5 stroke-[3]" />
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full bg-[#f4dec0]/90 px-3 py-1 text-[12.5px] font-bold text-[#8b5218]">
+                        待注入 <ChevronRight className="h-3.5 w-3.5 stroke-[2.6]" />
+                      </span>
+                    )}
                   </div>
                 </button>
 
