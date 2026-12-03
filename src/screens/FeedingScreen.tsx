@@ -9,7 +9,9 @@ import {
   Delete,
   Droplets,
   Image as ImageIcon,
+  Milk,
   Pencil,
+  Pill,
   Plus,
   Trash2,
   X,
@@ -37,6 +39,7 @@ import { hapticSuccess } from '../native/iosBridge';
 export type FeedingViewMode = 'timeline' | 'empty' | 'form';
 type RangeOption = 'day' | 7 | 30 | 90;
 type FormTabKey = 'source' | 'energy' | 'dew';
+type TimelineSectionFilter = 'all' | 'feeding' | 'diaper' | 'supplement';
 
 interface FeedingScreenProps {
   state: PlanetAppState;
@@ -107,10 +110,14 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
   };
 
   const [rangeDays, setRangeDays] = useState<RangeOption>('day');
+  const [chartEndDate, setChartEndDate] = useState<string>(() => getTodayDateStr());
   const [selectedDayFeedId, setSelectedDayFeedId] = useState<string | null>(null);
+  const [timelineSectionFilter, setTimelineSectionFilter] = useState<TimelineSectionFilter>('all');
   const [showDateBar, setShowDateBar] = useState(false);
   const [showAllRecords, setShowAllRecords] = useState(false);
   const [showFormHelp, setShowFormHelp] = useState(false);
+  const chartTouchStartXRef = useRef<number | null>(null);
+  const chartTouchStartYRef = useRef<number | null>(null);
 
   // 3.3 新建表单状态（源泉 / 能量瓶 / 晨露）
   const [activeFormTab, setActiveFormTab] = useState<FormTabKey>('source');
@@ -174,73 +181,6 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
 
   const isEmptyView = mode === 'empty';
 
-  // 当天每顿奶量记录（按时间从早到晚排序，用于「当天」每顿奶量对比折线图）
-  const dayMilkFeeds = useMemo(() => {
-    if (isEmptyView) return [];
-    return state.feedings
-      .filter(
-        (f) => f.date === selectedDate && typeof f.amountMl === 'number' && f.amountMl > 0
-      )
-      .sort((a, b) => a.time.localeCompare(b.time))
-      .map((f, idx) => ({
-        ...f,
-        feedIndex: idx + 1,
-        amountMl: f.amountMl as number,
-      }));
-  }, [state.feedings, selectedDate, isEmptyView]);
-
-  const dayTotalMilkMl = useMemo(
-    () => dayMilkFeeds.reduce((sum, item) => sum + item.amountMl, 0),
-    [dayMilkFeeds]
-  );
-
-  const dayAvgMilkMl = useMemo(
-    () => (dayMilkFeeds.length > 0 ? Math.round(dayTotalMilkMl / dayMilkFeeds.length) : 0),
-    [dayMilkFeeds.length, dayTotalMilkMl]
-  );
-
-  // 构建 7天 / 30天 / 90天 总奶量与总顿数对比趋势点（固定 7 个均衡节点，便于移动端阅读）
-  const chartSeries = useMemo(() => {
-    const numericRange = rangeDays === 'day' ? 7 : rangeDays;
-    const step = numericRange === 7 ? 1 : numericRange === 30 ? 5 : 15;
-    const points: { date: string; short: string; totalMl: number; count: number }[] = [];
-    for (let i = 6; i >= 0; i--) {
-      const endDate = shiftDate(selectedDate, -i * step);
-      const startDate = shiftDate(endDate, -(step - 1));
-      const matching = isEmptyView
-        ? []
-        : state.feedings.filter(
-            (f) =>
-              f.date >= startDate &&
-              f.date <= endDate &&
-              f.type !== 'poop' &&
-              f.type !== 'pee'
-          );
-
-      const totalMl = matching.reduce((sum, r) => sum + (r.amountMl || 0), 0);
-      const totalCount = matching.length;
-
-      points.push({
-        date: endDate,
-        short: endDate.slice(5).replace('-', '/'),
-        totalMl,
-        count: totalCount,
-      });
-    }
-    return points;
-  }, [state.feedings, selectedDate, rangeDays, isEmptyView]);
-
-  const dayFeedings = useMemo(() => {
-    if (isEmptyView) return [];
-    const list = showAllRecords
-      ? state.feedings
-      : state.feedings.filter((f) => f.date === selectedDate);
-    return [...list].sort((a, b) => {
-      const dateCmp = b.date.localeCompare(a.date);
-      return dateCmp !== 0 ? dateCmp : b.time.localeCompare(a.time);
-    });
-  }, [state.feedings, selectedDate, isEmptyView, showAllRecords]);
-
   // 汇总所有有喂养记录的历史日期（按日期倒序），方便补录后一键切换查看，不会因今天为空误以为数据消失
   const recordedDates = useMemo(() => {
     if (isEmptyView) return [] as { date: string; count: number }[];
@@ -256,41 +196,253 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
   }, [state.feedings, isEmptyView]);
 
   const latestRecordedDate = recordedDates[0]?.date || null;
+  const maxChartEndDate =
+    latestRecordedDate && latestRecordedDate > todayStr ? latestRecordedDate : todayStr;
 
-  const dayDiaperSummary = useMemo(() => {
-    if (isEmptyView) return { poop: 0, pee: 0 };
-    return state.feedings
-      .filter((f) => f.date === selectedDate)
-      .reduce(
-        (acc, item) => {
-          if (item.type === 'poop') acc.poop += item.count ?? 1;
-          if (item.type === 'pee') acc.pee += item.count ?? 1;
-          return acc;
-        },
-        { poop: 0, pee: 0 }
-      );
-  }, [state.feedings, selectedDate, isEmptyView]);
+  // 仅当选中日期或时间范围切换且落在当前多日折线图窗口外时，温和对齐窗口；用户手动左右平移时绝不弹回
+  useEffect(() => {
+    if (rangeDays === 'day') return;
+    const step = rangeDays === 7 ? 1 : rangeDays === 30 ? 5 : 15;
+    const spanDays = step * 7 - 1;
+    setChartEndDate((prev) => {
+      const clampedPrev = prev > maxChartEndDate ? maxChartEndDate : prev;
+      const windowStart = shiftDate(clampedPrev, -spanDays);
+      if (selectedDate < windowStart || selectedDate > clampedPrev) {
+        // 把选中的日期放到窗口中间偏右，方便同时看它左右几天的数据
+        const centeredEnd = shiftDate(selectedDate, Math.ceil(spanDays / 2));
+        return centeredEnd > maxChartEndDate ? maxChartEndDate : centeredEnd;
+      }
+      return clampedPrev;
+    });
+  }, [selectedDate, rangeDays, maxChartEndDate]);
 
-  const daySupplementSummary = useMemo(() => {
-    if (isEmptyView) return [] as { name: string; count: number; isWater: boolean; totalMl: number }[];
-    const map = new Map<string, { name: string; count: number; isWater: boolean; totalMl: number }>();
-    for (const item of state.feedings) {
-      if (item.date !== selectedDate || item.type !== 'supplement') continue;
-      const rawName = (item.foodName || '维生素AD').trim();
-      const isWater = /饮水|喝水|温水|白开水/.test(rawName);
-      const key = isWater ? '饮水' : rawName;
-      const mlMatch = (item.foodAmount || '').match(/(\d+)/);
-      const mlVal = isWater && mlMatch ? parseInt(mlMatch[1], 10) || 0 : 0;
-      const prev = map.get(key);
-      if (prev) {
-        prev.count += 1;
-        prev.totalMl += mlVal;
+  // 折线图左右平移控制（支持按钮点击 + 手指左右滑动）
+  const panChart = (direction: -1 | 1) => {
+    if (rangeDays === 'day') {
+      const next = shiftDate(selectedDate, direction);
+      if (direction > 0 && next > maxChartEndDate) return;
+      setSelectedDate(next);
+      setShowAllRecords(false);
+      return;
+    }
+    const deltaDays = rangeDays === 7 ? 3 : rangeDays === 30 ? 15 : 30;
+    const nextEnd = shiftDate(chartEndDate, direction * deltaDays);
+    if (direction > 0) {
+      setChartEndDate(nextEnd > maxChartEndDate ? maxChartEndDate : nextEnd);
+    } else {
+      setChartEndDate(nextEnd);
+    }
+  };
+
+  const canPanChartRight =
+    rangeDays === 'day' ? selectedDate < maxChartEndDate : chartEndDate < maxChartEndDate;
+
+  const handleChartTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    chartTouchStartXRef.current = e.touches[0].clientX;
+    chartTouchStartYRef.current = e.touches[0].clientY;
+  };
+
+  const handleChartTouchEnd = (e: React.TouchEvent) => {
+    if (chartTouchStartXRef.current === null || chartTouchStartYRef.current === null) return;
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - chartTouchStartXRef.current;
+    const dy = touch.clientY - chartTouchStartYRef.current;
+    chartTouchStartXRef.current = null;
+    chartTouchStartYRef.current = null;
+    // 明确横向滑动（水平位移 >= 40px 且大于垂直位移）时左右平移折线图
+    if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      // 手指向右滑看更早的历史（-1），向左滑看更新的日期（+1）
+      panChart(dx > 0 ? -1 : 1);
+    }
+  };
+
+  // 当天每顿奶量记录：同一时间点既有母乳又有配方奶时自动合并相加为同一顿奶量，按时间从早到晚排列
+  const dayMilkFeeds = useMemo(() => {
+    if (isEmptyView) return [];
+    const grouped = new Map<
+      string,
+      {
+        id: string;
+        time: string;
+        amountMl: number;
+        breastMl: number;
+        formulaMl: number;
+        label: string;
+      }
+    >();
+
+    const sortedMilk = state.feedings
+      .filter(
+        (f) => f.date === selectedDate && typeof f.amountMl === 'number' && f.amountMl > 0
+      )
+      .sort((a, b) => a.time.localeCompare(b.time));
+
+    for (const f of sortedMilk) {
+      const ml = f.amountMl as number;
+      const key = `${f.date}_${f.time}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.amountMl += ml;
+        if (f.type === 'breast') existing.breastMl += ml;
+        else existing.formulaMl += ml;
       } else {
-        map.set(key, { name: key, count: 1, isWater, totalMl: mlVal });
+        grouped.set(key, {
+          id: key,
+          time: f.time,
+          amountMl: ml,
+          breastMl: f.type === 'breast' ? ml : 0,
+          formulaMl: f.type === 'formula' ? ml : 0,
+          label: '',
+        });
       }
     }
-    return Array.from(map.values());
+
+    return Array.from(grouped.values()).map((entry, idx) => {
+      let label = '配方奶';
+      if (entry.breastMl > 0 && entry.formulaMl > 0) {
+        label = `混合喂养（母乳${entry.breastMl} + 配方${entry.formulaMl}）`;
+      } else if (entry.breastMl > 0) {
+        label = '母乳瓶喂';
+      }
+      return {
+        ...entry,
+        label,
+        feedIndex: idx + 1,
+      };
+    });
   }, [state.feedings, selectedDate, isEmptyView]);
+
+  const dayTotalMilkMl = useMemo(
+    () => dayMilkFeeds.reduce((sum, item) => sum + item.amountMl, 0),
+    [dayMilkFeeds]
+  );
+
+  const dayAvgMilkMl = useMemo(
+    () => (dayMilkFeeds.length > 0 ? Math.round(dayTotalMilkMl / dayMilkFeeds.length) : 0),
+    [dayMilkFeeds.length, dayTotalMilkMl]
+  );
+
+  // 构建 7天 / 30天 / 90天 总奶量与总顿数对比趋势点（锚定 chartEndDate，可自由左右滑动翻看历史）
+  // 总顿数仅统计喂奶与辅食（排除大小便/营养素），且同一时间点母乳+配方混合喂养合并计为 1 顿
+  const chartSeries = useMemo(() => {
+    const numericRange = rangeDays === 'day' ? 7 : rangeDays;
+    const step = numericRange === 7 ? 1 : numericRange === 30 ? 5 : 15;
+    const points: {
+      startDate: string;
+      date: string;
+      short: string;
+      totalMl: number;
+      count: number;
+    }[] = [];
+
+    for (let i = 6; i >= 0; i--) {
+      const endDate = shiftDate(chartEndDate, -i * step);
+      const startDate = shiftDate(endDate, -(step - 1));
+      const matching = isEmptyView
+        ? []
+        : state.feedings.filter(
+            (f) =>
+              f.date >= startDate &&
+              f.date <= endDate &&
+              (f.type === 'formula' || f.type === 'breast' || f.type === 'solids')
+          );
+
+      const totalMl = matching.reduce((sum, r) => sum + (r.amountMl || 0), 0);
+      const mergedMilkSessions = new Set<string>();
+      let otherFeedCount = 0;
+      for (const r of matching) {
+        if ((r.type === 'formula' || r.type === 'breast') && typeof r.amountMl === 'number' && r.amountMl > 0) {
+          mergedMilkSessions.add(`${r.date}_${r.time}`);
+        } else {
+          otherFeedCount += 1;
+        }
+      }
+      const totalCount = mergedMilkSessions.size + otherFeedCount;
+
+      points.push({
+        startDate,
+        date: endDate,
+        short: endDate.slice(5).replace('-', '/'),
+        totalMl,
+        count: totalCount,
+      });
+    }
+    return points;
+  }, [state.feedings, chartEndDate, rangeDays, isEmptyView]);
+
+  const activeSeriesPoint = useMemo(() => {
+    if (chartSeries.length === 0) return null;
+    const matched = chartSeries.find(
+      (pt) => selectedDate >= pt.startDate && selectedDate <= pt.date
+    );
+    return matched || chartSeries[chartSeries.length - 1];
+  }, [chartSeries, selectedDate]);
+
+  // 列表按时间从早到晚顺序排列（全部记录模式下按日期从近到远、同一天内从早到晚）
+  const dayFeedings = useMemo(() => {
+    if (isEmptyView) return [];
+    const list = showAllRecords
+      ? state.feedings
+      : state.feedings.filter((f) => f.date === selectedDate);
+    return [...list].sort((a, b) => {
+      const dateCmp = b.date.localeCompare(a.date);
+      if (dateCmp !== 0) return dateCmp;
+      const timeCmp = a.time.localeCompare(b.time);
+      if (timeCmp !== 0) return timeCmp;
+      // 同一时间点混合喂养：母乳排在配方奶前，与纸质本“先母乳后+配方”一致
+      if (a.type === 'breast' && b.type === 'formula') return -1;
+      if (a.type === 'formula' && b.type === 'breast') return 1;
+      return a.id.localeCompare(b.id);
+    });
+  }, [state.feedings, selectedDate, isEmptyView, showAllRecords]);
+
+  // 按三大板块清晰分组：1. 喂养（奶/辅食） · 2. 大小便 · 3. 营养素与饮水
+  const groupedTimelineSections = useMemo(() => {
+    const feeding: FeedingRecord[] = [];
+    const diaper: FeedingRecord[] = [];
+    const supplement: FeedingRecord[] = [];
+
+    for (const item of dayFeedings) {
+      if (item.type === 'poop' || item.type === 'pee') {
+        diaper.push(item);
+      } else if (item.type === 'supplement') {
+        supplement.push(item);
+      } else {
+        feeding.push(item);
+      }
+    }
+
+    const feedingMilkMl = feeding.reduce((sum, item) => sum + (item.amountMl || 0), 0);
+    const feedingSessionKeys = new Set<string>();
+    let nonMilkFeedCount = 0;
+    for (const item of feeding) {
+      if ((item.type === 'formula' || item.type === 'breast') && item.amountMl && item.amountMl > 0) {
+        feedingSessionKeys.add(`${item.date}_${item.time}`);
+      } else {
+        nonMilkFeedCount += 1;
+      }
+    }
+    const feedingMealsCount = feedingSessionKeys.size + nonMilkFeedCount;
+
+    const poopCount = diaper.reduce((sum, item) => sum + (item.type === 'poop' ? item.count ?? 1 : 0), 0);
+    const peeCount = diaper.reduce((sum, item) => sum + (item.type === 'pee' ? item.count ?? 1 : 0), 0);
+
+    return {
+      feeding,
+      diaper,
+      supplement,
+      feedingMilkMl,
+      feedingMealsCount,
+      poopCount,
+      peeCount,
+    };
+  }, [dayFeedings]);
+
+  const currentDayReferencePhoto = useMemo(() => {
+    if (isEmptyView || showAllRecords) return null;
+    return dayFeedings.find((f) => Boolean(f.photoUrl))?.photoUrl || null;
+  }, [dayFeedings, isEmptyView, showAllRecords]);
 
   const triggerAiScanCamera = () => {
     aiScanCameraInputRef.current?.click();
@@ -1338,8 +1490,12 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
           <div className="space-y-4">
             {renderRangePills()}
 
-            {/* 深蓝磨砂折线图卡片 */}
-            <div className="relative rounded-[22px] border border-white/12 bg-[#122452]/65 px-3.5 pb-2.5 pt-3 shadow-[0_12px_28px_rgba(3,9,28,0.46)] backdrop-blur-md">
+            {/* 深蓝磨砂折线图卡片（支持左右滑动与箭头按钮自由平移日期窗口） */}
+            <div
+              onTouchStart={handleChartTouchStart}
+              onTouchEnd={handleChartTouchEnd}
+              className="relative touch-pan-y rounded-[22px] border border-white/12 bg-[#122452]/65 px-3.5 pb-2.5 pt-3 shadow-[0_12px_28px_rgba(3,9,28,0.46)] backdrop-blur-md"
+            >
               {/* 右上角点缀发光大星星 */}
               <img
                 src="./assets/extracted/feed_glow_star.png"
@@ -1350,24 +1506,43 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
 
               {rangeDays === 'day' ? (
                 <>
-                  {/* 单日模式图例：明确标注具体日期，避免与今日混淆 */}
+                  {/* 单日模式图例 + 左右切日按钮 */}
                   <div className="mb-1 flex items-center justify-between gap-2 pr-6 text-[11.5px] font-medium text-indigo-100/90">
-                    <div className="flex min-w-0 items-center gap-2.5">
+                    <div className="flex min-w-0 items-center gap-2">
                       <span className="inline-flex shrink-0 items-center gap-1.5">
                         <span className="h-2.5 w-2.5 rounded-full bg-[#5cbcff] shadow-[0_0_6px_#5cbcff]" />
                         {selectedDate === todayStr
-                          ? '今日每顿奶量 (ml)'
-                          : `${selectedDate.slice(5).replace('-', '.')} 每顿奶量 (ml)`}
+                          ? '今日每顿 (ml)'
+                          : `${selectedDate.slice(5).replace('-', '.')} 每顿 (ml)`}
                       </span>
                       {dayMilkFeeds.length > 0 && (
                         <span className="truncate font-typewriter text-[11px] text-amber-200/90 tabular-nums">
-                          共{dayMilkFeeds.length}顿 · {dayTotalMilkMl}ml
+                          {dayMilkFeeds.length}顿·{dayTotalMilkMl}ml
                         </span>
                       )}
                     </div>
-                    <span className="shrink-0 font-typewriter text-[11px] text-amber-200/85 tabular-nums">
-                      {selectedDate.slice(5).replace('-', '/')}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => panChart(-1)}
+                        aria-label="查看前一天折线图"
+                        className="flex h-6 w-6 items-center justify-center rounded-full border border-white/15 bg-white/10 text-indigo-100 transition-colors hover:bg-white/20 active:scale-90"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="min-w-[40px] text-center font-typewriter text-[11px] text-amber-200/90 tabular-nums">
+                        {selectedDate.slice(5).replace('-', '/')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => panChart(1)}
+                        disabled={!canPanChartRight}
+                        aria-label="查看后一天折线图"
+                        className="flex h-6 w-6 items-center justify-center rounded-full border border-white/15 bg-white/10 text-indigo-100 transition-colors hover:bg-white/20 active:scale-90 disabled:opacity-30"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
 
                   {dayFeedPoints.length === 0 ? (
@@ -1399,7 +1574,7 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                     </div>
                   ) : (
                     <>
-                      {/* 当天每顿奶量平滑曲线 SVG */}
+                      {/* 当天每顿奶量平滑曲线 SVG（同一时间点母乳+配方自动合并求和） */}
                       <svg
                         viewBox={`0 0 ${svgW} ${svgH}`}
                         className="h-[148px] w-full select-none"
@@ -1529,12 +1704,12 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                         })}
                       </svg>
 
-                      {/* 当前选中顿次读数摘要条 */}
+                      {/* 当前选中顿次读数摘要条（混合喂养清晰列出母乳+配方拆解与总量） */}
                       {activeDayFeed && (
                         <div className="mt-1 flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.06] px-2.5 py-1.5 typo-badge text-indigo-100/90">
                           <span className="truncate">
                             第 {activeDayFeed.feedIndex} 顿 · {activeDayFeed.time} ·{' '}
-                            {activeDayFeed.type === 'formula' ? '配方奶' : '母乳瓶喂'}
+                            {activeDayFeed.label}
                           </span>
                           <span className="shrink-0 font-typewriter typo-num text-amber-200">
                             {activeDayFeed.amountMl} ml
@@ -1546,21 +1721,49 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                 </>
               ) : (
                 <>
-                  {/* 7天 / 30天 / 90天 图例：总奶量与总顿数对比 */}
-                  <div className="mb-1 flex items-center justify-between pr-6 text-[11.5px] font-medium text-indigo-100/90">
-                    <div className="flex items-center gap-3.5">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="h-2.5 w-2.5 rounded-full bg-[#5cbcff] shadow-[0_0_6px_#5cbcff]" />
-                        总奶量 (ml)
+                  {/* 7天 / 30天 / 90天 图例 + 左右平移控制栏 */}
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 pr-6 text-[11px] font-medium text-indigo-100/90">
+                    <div className="flex items-center gap-2.5">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-[#5cbcff] shadow-[0_0_6px_#5cbcff]" />
+                        总奶量(ml)
                       </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="h-2.5 w-2.5 rounded-full bg-[#f8cb46] shadow-[0_0_6px_#f8cb46]" />
-                        总顿数 (次)
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-[#f8cb46] shadow-[0_0_6px_#f8cb46]" />
+                        总顿数(次)
                       </span>
                     </div>
-                    <span className="font-typewriter text-[11px] text-amber-200/85 tabular-nums">
-                      近{rangeDays}天
-                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => panChart(-1)}
+                        aria-label="向左查看更早日期"
+                        className="flex h-6 w-6 items-center justify-center rounded-full border border-white/15 bg-white/10 text-indigo-100 transition-colors hover:bg-white/20 active:scale-90"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="font-typewriter text-[10.5px] text-amber-200/90 tabular-nums">
+                        {chartSeries[0]?.short}–{chartSeries[chartSeries.length - 1]?.short}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => panChart(1)}
+                        disabled={!canPanChartRight}
+                        aria-label="向右查看更新日期"
+                        className="flex h-6 w-6 items-center justify-center rounded-full border border-white/15 bg-white/10 text-indigo-100 transition-colors hover:bg-white/20 active:scale-90 disabled:opacity-30"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                      {canPanChartRight && (
+                        <button
+                          type="button"
+                          onClick={() => setChartEndDate(maxChartEndDate)}
+                          className="ml-0.5 rounded-full border border-amber-300/40 bg-amber-300/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 transition-transform active:scale-95"
+                        >
+                          最新
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* 双 Y 轴平滑曲线 SVG */}
@@ -1627,10 +1830,11 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                       strokeLinejoin="round"
                     />
 
-                    {/* 数据节点与 X 轴日期（点击切换当日记录） */}
+                    {/* 数据节点与 X 轴日期（点击切换当日记录，窗口保持不动，可自由左右滑动） */}
                     {mlPoints.map((pt, idx) => {
                       const cPt = countPoints[idx];
-                      const isActive = pt.date === selectedDate;
+                      const isActive =
+                        selectedDate >= pt.startDate && selectedDate <= pt.date;
                       return (
                         <g
                           key={pt.date}
@@ -1640,10 +1844,37 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                           }}
                           className="cursor-pointer"
                         >
+                          {/* 扩大点击热区，方便在手机端精准点击每一天 */}
+                          <rect
+                            x={pt.x - 18}
+                            y={padT - 8}
+                            width={36}
+                            height={plotH + padB + 8}
+                            fill="transparent"
+                          />
+                          {isActive && (
+                            <line
+                              x1={pt.x}
+                              y1={padT}
+                              x2={pt.x}
+                              y2={padT + plotH}
+                              stroke="rgba(253,224,71,0.3)"
+                              strokeWidth="1"
+                              strokeDasharray="2 2"
+                            />
+                          )}
+                          {isActive && (
+                            <circle
+                              cx={pt.x}
+                              cy={pt.y}
+                              r={7.5}
+                              fill="rgba(92,188,255,0.22)"
+                            />
+                          )}
                           <circle
                             cx={pt.x}
                             cy={pt.y}
-                            r={isActive ? 4.5 : 3.2}
+                            r={isActive ? 4.6 : 3.2}
                             fill="#7dd3fc"
                             stroke="#ffffff"
                             strokeWidth="1.2"
@@ -1652,7 +1883,7 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                           <circle
                             cx={cPt.x}
                             cy={cPt.y}
-                            r={isActive ? 4.5 : 3.2}
+                            r={isActive ? 4.6 : 3.2}
                             fill="#fde047"
                             stroke="#fffbeb"
                             strokeWidth="1"
@@ -1671,6 +1902,28 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                       );
                     })}
                   </svg>
+
+                  {/* 多日模式选中点摘要 + 左右滑动提示 */}
+                  {activeSeriesPoint && (
+                    <div className="mt-1 flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.06] px-2.5 py-1.5 typo-badge text-indigo-100/90">
+                      <span className="truncate">
+                        {activeSeriesPoint.startDate === activeSeriesPoint.date
+                          ? activeSeriesPoint.date.slice(5).replace('-', '.')
+                          : `${activeSeriesPoint.startDate.slice(5).replace('-', '.')}–${activeSeriesPoint.date.slice(5).replace('-', '.')}`}{' '}
+                        · 奶量{' '}
+                        <strong className="font-typewriter text-[#8fd4ff]">
+                          {activeSeriesPoint.totalMl} ml
+                        </strong>{' '}
+                        ·{' '}
+                        <strong className="font-typewriter text-amber-200">
+                          {activeSeriesPoint.count} 顿
+                        </strong>
+                      </span>
+                      <span className="shrink-0 text-[10px] text-indigo-200/65">
+                        左右滑翻看
+                      </span>
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -1731,40 +1984,62 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                 </div>
               </div>
 
-              {/* 当日大小便与营养素到位统计摘要（有记录时展示） */}
-              {(dayDiaperSummary.poop > 0 ||
-                dayDiaperSummary.pee > 0 ||
-                daySupplementSummary.length > 0) &&
-                !showAllRecords && (
-                  <div className="mb-2.5 flex flex-wrap items-center gap-1.5 px-1">
-                    {dayDiaperSummary.poop > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-[#dfc39a] bg-[#f7ead4] px-2.5 py-0.5 text-[11px] font-semibold text-[#7c3f0e]">
-                        大便 {dayDiaperSummary.poop} 次
-                      </span>
-                    )}
-                    {dayDiaperSummary.pee > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-[#a9dcf0] bg-[#e2f5fc] px-2.5 py-0.5 text-[11px] font-semibold text-[#0b7296]">
-                        小便 {dayDiaperSummary.pee} 次
-                      </span>
-                    )}
-                    {daySupplementSummary.map((supp) => (
-                      <span
-                        key={supp.name}
-                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                          supp.isWater
-                            ? 'border-blue-200 bg-blue-50 text-blue-700'
-                            : 'border-violet-200 bg-violet-50 text-violet-700'
-                        }`}
-                      >
-                        {supp.isWater
-                          ? `饮水 ${supp.totalMl > 0 ? `${supp.totalMl}ml` : `${supp.count}次`}`
-                          : supp.count > 1
-                          ? `${supp.name} ×${supp.count}`
-                          : `✓ ${supp.name}`}
-                      </span>
-                    ))}
+              {/* 板块切换筛选栏（全部 / 喂养 / 大小便 / 营养品）+ 纸质原图快捷查看 */}
+              {dayFeedings.length > 0 && (
+                <div className="mb-2.5 flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
+                    {(
+                      [
+                        { key: 'all' as TimelineSectionFilter, label: '全部', count: dayFeedings.length },
+                        {
+                          key: 'feeding' as TimelineSectionFilter,
+                          label: '喂养',
+                          count: groupedTimelineSections.feeding.length,
+                        },
+                        {
+                          key: 'diaper' as TimelineSectionFilter,
+                          label: '大小便',
+                          count: groupedTimelineSections.diaper.length,
+                        },
+                        {
+                          key: 'supplement' as TimelineSectionFilter,
+                          label: '营养品',
+                          count: groupedTimelineSections.supplement.length,
+                        },
+                      ] as const
+                    ).map((tab) => {
+                      const active = timelineSectionFilter === tab.key;
+                      return (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          onClick={() => setTimelineSectionFilter(tab.key)}
+                          className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-all active:scale-95 ${
+                            active
+                              ? 'border-[#e0a82e] bg-[#fde074] text-[#182848] shadow-2xs'
+                              : 'border-[#e2d3b8] bg-[#f8efe0] text-[#6d6050]'
+                          }`}
+                        >
+                          {tab.label}
+                          <span className="ml-1 font-typewriter text-[10px] opacity-80 tabular-nums">
+                            {tab.count}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
-                )}
+                  {currentDayReferencePhoto && (
+                    <button
+                      type="button"
+                      onClick={() => setLightboxPhotoUrl(currentDayReferencePhoto)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#dcc9a4] bg-[#fffaf0] px-2 py-0.5 text-[11px] font-semibold text-[#6d593d] shadow-2xs active:scale-95"
+                    >
+                      <ImageIcon className="h-3 w-3 text-[#b97a1f]" />
+                      <span>原图</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* 当前日期无记录但历史日期有补录记录时的清晰引导（不会误显示全空！） */}
               {dayFeedings.length === 0 ? (
@@ -1802,97 +2077,173 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
                   </div>
                 </div>
               ) : (
-                /* 竖向虚线时间轴记录列表 */
-                <div className="relative pl-4">
-                  {/* 左侧贯通金色虚线时间轴 */}
-                  {dayFeedings.length > 1 && (
-                    <div
-                      className="pointer-events-none absolute bottom-5 left-[5px] top-4 border-l border-dashed border-[#d4be92]"
-                      aria-hidden="true"
-                    />
-                  )}
-
-                  <div className="space-y-2.5">
-                    {dayFeedings.map((item) => (
+                /* 三大板块按时间从早到晚分区展示：1. 喂养（奶/辅食） · 2. 大小便 · 3. 营养品与饮水 */
+                <div className="space-y-3">
+                  {(
+                    [
+                      {
+                        key: 'feeding' as const,
+                        title: '奶与辅食',
+                        icon: <Milk className="h-3.5 w-3.5 text-[#b76e14]" />,
+                        summary: `${groupedTimelineSections.feedingMealsCount}顿 · ${groupedTimelineSections.feedingMilkMl}ml`,
+                        emptyText: '当天暂无奶量或辅食记录',
+                        items: groupedTimelineSections.feeding,
+                        cardClass: 'border-[#e7d6b5] bg-[#fffaf0]/85',
+                        badgeClass: 'bg-[#fae8bc] text-[#854d0e]',
+                        dotClass: 'bg-[#f6be34]',
+                        lineClass: 'border-[#dcc493]',
+                      },
+                      {
+                        key: 'diaper' as const,
+                        title: '大小便',
+                        icon: <Droplets className="h-3.5 w-3.5 text-[#0b7296]" />,
+                        summary: `大便 ${groupedTimelineSections.poopCount}次 · 小便 ${groupedTimelineSections.peeCount}次`,
+                        emptyText: '当天暂无大小便记录',
+                        items: groupedTimelineSections.diaper,
+                        cardClass: 'border-[#cfe3ec] bg-[#f5fbfe]/90',
+                        badgeClass: 'bg-[#dff2fa] text-[#0b7296]',
+                        dotClass: 'bg-[#48a8d0]',
+                        lineClass: 'border-[#b9d9e6]',
+                      },
+                      {
+                        key: 'supplement' as const,
+                        title: '营养品与饮水',
+                        icon: <Pill className="h-3.5 w-3.5 text-[#6d45b5]" />,
+                        summary: `共 ${groupedTimelineSections.supplement.length} 项`,
+                        emptyText: '当天暂无营养品或饮水记录',
+                        items: groupedTimelineSections.supplement,
+                        cardClass: 'border-[#ded3ee] bg-[#faf7ff]/90',
+                        badgeClass: 'bg-[#ede4fb] text-[#5e38a3]',
+                        dotClass: 'bg-[#9472d4]',
+                        lineClass: 'border-[#d2c3ea]',
+                      },
+                    ] as const
+                  )
+                    .filter(
+                      (section) =>
+                        timelineSectionFilter === section.key ||
+                        (timelineSectionFilter === 'all' && section.items.length > 0)
+                    )
+                    .map((section) => (
                       <div
-                        key={item.id}
-                        className="group relative flex items-center justify-between gap-2 py-0.5"
+                        key={section.key}
+                        className={`rounded-2xl border px-2.5 py-2 ${section.cardClass}`}
                       >
-                        {/* 金色时间轴节点圆点 */}
-                        <span
-                          className="absolute -left-[15px] h-2.5 w-2.5 rounded-full bg-[#f6be34] ring-2 ring-[#fbf3e1]"
-                          aria-hidden="true"
-                        />
-
-                        <div className="flex min-w-0 flex-1 items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setEditingFeeding(item)}
-                            className="flex min-w-0 flex-1 items-center gap-2 rounded-xl py-0.5 text-left transition-colors hover:bg-[#f5ebd6]/70 active:scale-[0.99]"
-                            aria-label={`修改 ${item.time} ${formatRecordSummary(item)}`}
+                        {/* 板块标题与汇总统计 */}
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            {section.icon}
+                            <h3 className="text-[12.5px] font-bold text-[#182848]">
+                              {section.title}
+                            </h3>
+                          </div>
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-typewriter text-[10.5px] font-semibold tabular-nums ${section.badgeClass}`}
                           >
-                            <div className="flex shrink-0 flex-col items-start">
-                              {showAllRecords && (
-                                <span className="font-typewriter text-[10px] font-bold leading-none text-[#9a7230] tabular-nums">
-                                  {item.date.slice(5).replace('-', '.')}
-                                </span>
-                              )}
-                              <span className="w-[42px] font-typewriter typo-item-title text-[#1c2d50] tabular-nums">
-                                {item.time}
-                              </span>
-                            </div>
-
-                            {renderFeedingIcon(item.type)}
-
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate typo-item-title text-[#182848]">
-                                {formatRecordSummary(item)}
-                              </div>
-                              {item.note && (
-                                <div className="truncate typo-meta text-[#7a6f62]">{item.note}</div>
-                              )}
-                            </div>
-                          </button>
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-1">
-                          {item.photoUrl && (
-                            <button
-                              type="button"
-                              onClick={() => setLightboxPhotoUrl(item.photoUrl || null)}
-                              aria-label="查看喂养记录照片"
-                              className="h-7 w-7 overflow-hidden rounded-lg border border-[#dcc9a4] bg-[#f4ead5] shadow-2xs transition-transform active:scale-95"
-                            >
-                              <img
-                                src={item.photoUrl}
-                                alt="喂养照片"
-                                className="h-full w-full object-cover"
-                              />
-                            </button>
-                          )}
-                          <span className="rounded-full bg-[#efe4ce] px-2 py-0.5 typo-badge text-[#6d5f4e]">
-                            {item.recorder || '妈妈'}
+                            {section.summary}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => setEditingFeeding(item)}
-                            aria-label="修改喂养记录"
-                            className="flex h-6 w-6 items-center justify-center rounded-md text-[#8b7964] opacity-80 transition-colors hover:bg-amber-100 hover:text-[#9a5c0f] hover:opacity-100 active:scale-90"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteFeeding(item.id)}
-                            aria-label="删除喂养记录"
-                            className="flex h-6 w-6 items-center justify-center rounded-md text-[#b2a18c] opacity-65 transition-colors hover:bg-rose-50 hover:text-rose-600 hover:opacity-100 active:scale-90"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
                         </div>
+
+                        {section.items.length === 0 ? (
+                          <p className="py-2 text-center text-[11.5px] text-[#8a7d6d]">
+                            {section.emptyText}
+                          </p>
+                        ) : (
+                          <div className="relative pl-4">
+                            {section.items.length > 1 && (
+                              <div
+                                className={`pointer-events-none absolute bottom-4 left-[5px] top-3 border-l border-dashed ${section.lineClass}`}
+                                aria-hidden="true"
+                              />
+                            )}
+
+                            <div className="space-y-1.5">
+                              {section.items.map((item) => (
+                                <div
+                                  key={item.id}
+                                  className="group relative flex items-center justify-between gap-1.5 py-0.5"
+                                >
+                                  {/* 板块专属时间轴圆点 */}
+                                  <span
+                                    className={`absolute -left-[15px] h-2.5 w-2.5 rounded-full ring-2 ring-[#fbf3e1] ${section.dotClass}`}
+                                    aria-hidden="true"
+                                  />
+
+                                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingFeeding(item)}
+                                      className="flex min-w-0 flex-1 items-center gap-2 rounded-xl py-0.5 text-left transition-colors hover:bg-white/60 active:scale-[0.99]"
+                                      aria-label={`修改 ${item.time} ${formatRecordSummary(item)}`}
+                                    >
+                                      <div className="flex shrink-0 flex-col items-start">
+                                        {showAllRecords && (
+                                          <span className="font-typewriter text-[10px] font-bold leading-none text-[#9a7230] tabular-nums">
+                                            {item.date.slice(5).replace('-', '.')}
+                                          </span>
+                                        )}
+                                        <span className="w-[42px] font-typewriter typo-item-title text-[#1c2d50] tabular-nums">
+                                          {item.time}
+                                        </span>
+                                      </div>
+
+                                      {renderFeedingIcon(item.type)}
+
+                                      <div className="min-w-0 flex-1">
+                                        <div className="truncate typo-item-title text-[#182848]">
+                                          {formatRecordSummary(item)}
+                                        </div>
+                                        {item.note && (
+                                          <div className="truncate typo-meta text-[#7a6f62]">
+                                            {item.note}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </button>
+                                  </div>
+
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    {item.photoUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setLightboxPhotoUrl(item.photoUrl || null)}
+                                        aria-label="查看喂养记录照片"
+                                        className="h-7 w-7 overflow-hidden rounded-lg border border-[#dcc9a4] bg-[#f4ead5] shadow-2xs transition-transform active:scale-95"
+                                      >
+                                        <img
+                                          src={item.photoUrl}
+                                          alt="喂养照片"
+                                          className="h-full w-full object-cover"
+                                        />
+                                      </button>
+                                    )}
+                                    <span className="rounded-full bg-[#efe4ce]/90 px-2 py-0.5 typo-badge text-[#6d5f4e]">
+                                      {item.recorder || '妈妈'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingFeeding(item)}
+                                      aria-label="修改喂养记录"
+                                      className="flex h-6 w-6 items-center justify-center rounded-md text-[#8b7964] opacity-80 transition-colors hover:bg-amber-100 hover:text-[#9a5c0f] hover:opacity-100 active:scale-90"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => onDeleteFeeding(item.id)}
+                                      aria-label="删除喂养记录"
+                                      className="flex h-6 w-6 items-center justify-center rounded-md text-[#b2a18c] opacity-65 transition-colors hover:bg-rose-50 hover:text-rose-600 hover:opacity-100 active:scale-90"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ))}
-                  </div>
                 </div>
               )}
             </section>
