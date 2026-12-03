@@ -68,55 +68,28 @@ function timeToMinutes(hhmm: string): number {
 
 function buildRecognitionPrompt(referenceDate: string): string {
   const refYear = referenceDate.slice(0, 4);
-  return `请仔细识别图片中保姆或家人手写的纸质宝宝喂养记录，按纸面上从上到下的书写顺序，完整提取三大类事件：①喂养（配方奶/母乳/亲喂）、②大小便（大便/小便）、③营养素与饮水（AD/D3/DHA/益生菌/铁剂/乳糖酶/喝水等）。如果同一行同时写了喂奶、大小便或营养剂（例如“9:00 配方120 + 乳糖酶 + 尿”），请拆分成多条独立记录。
+  return `请识别图片中手写的纸质宝宝喂养记录，按从上到下顺序提取三大类：①喂养(formula配方奶/breast_bottle瓶喂母乳/breast_direct亲喂)、②大小便(poop大便/pee小便)、③营养素与饮水(supplement营养素/water喝水)。同一行多项事件请拆分为多条记录。
 
-【日期与跨凌晨规则（非常重要）】
-1. 请务必先仔细扫描整张纸的顶部、左上角、右上角、页眉、标题行、日期栏以及每一行开头，寻找手写日期（例如：“11月25日”、“11.25”、“11/25”、“11-25”、“25号”、“25日”、“周三 11.25”、“2026.11.25”等）。
-2. 今天参考日期仅用于补全缺失的年份或月份（参考日期：${referenceDate}，参考年份：${refYear}）。若纸面只写了月和日（如 11.25），年份补全为 YYYY-MM-DD；如果纸面上确实完全没有写任何日期，sheetDate 和 date 必须填 null，绝对不要编造或照抄参考日期！
-3. 纸质记录常从某天早上（如 08:00/09:00）一直记到深夜（22:00/23:30），再跨过午夜 00:00 记到次日凌晨（如 00:30、02:00、04:30、06:00）。当时间从晚上跨过 00:00 进入次日凌晨时，请将这些凌晨条目的 dayOffset 设为 1（若已知 sheetDate，同时将 date 顺延加 1 天）；起始当天条目 dayOffset 设为 0。
+【日期与跨凌晨规则】
+1. 仔细查看顶部、角落、标题行或行首的手写日期（如11月25日、11.25、11/25、25号等）。参考日期${referenceDate}（参考年${refYear}）仅用于补全缺省年份；若纸面未写日期则不要填d字段，切勿编造日期。
+2. 若记录从白天延续至深夜后跨过00:00到次日凌晨（如00:30、02:00、04:30），给次日凌晨条目加 "o":1；起始当天省略o。
 
-【营养素与饮水专项识别（切勿遗漏）】
-- 请特别留意行内、行尾、页眉、角落或汇总栏里手写或打勾（✓）的营养剂与喝水记录：
-  · 维生素AD（常写为 AD、伊可新、维AD）-> type:"supplement", itemName:"维生素AD"
-  · 维生素D3（常写为 D3、VD、维D、星鲨/Ddrops）-> type:"supplement", itemName:"维生素D3"
-  · DHA（常写为 DHA、藻油）-> type:"supplement", itemName:"DHA"
-  · 益生菌（常写为 益生菌、妈咪爱、拜奥、康萃乐）-> type:"supplement", itemName:"益生菌"
-  · 铁剂（常写为 铁剂、铁、补铁、右旋糖酐铁）-> type:"supplement", itemName:"铁剂"
-  · 乳糖酶（常写为 乳糖酶、滴乳糖酶）-> type:"supplement", itemName:"乳糖酶"
-  · 其他补剂（如 钙、锌、西甲硅油、维C 等）-> type:"supplement", itemName 填具体名称
-  · 喝水/喂水（常写为 水、温水、喝水、白开水、喂水 20ml）-> type:"water", amountMl 填毫升数（未写具体数字填 null）
-- 如果某个营养素写在角落或汇总栏且旁边没有写具体时间，time 填 null，dayOffset 填 0。
+【营养素与饮水专项识别】
+留意行内、页眉、角落或汇总栏手写/打勾(✓)项：
+- AD/伊可新/维AD -> k:"supplement", n:"维生素AD"
+- D3/VD/维D/星鲨/Ddrops -> k:"supplement", n:"维生素D3"
+- DHA/藻油 -> k:"supplement", n:"DHA"
+- 益生菌/妈咪爱/拜奥/康萃乐 -> k:"supplement", n:"益生菌"
+- 铁剂/补铁/铁 -> k:"supplement", n:"铁剂"
+- 乳糖酶 -> k:"supplement", n:"乳糖酶"
+- 其他补剂(钙/锌/西甲硅油等) -> k:"supplement", n:"具体名称"
+- 喝水/温水/喂水 -> k:"water", v:毫升数
+- 角落打勾无具体时间的补剂可省略t。
 
-请严格仅返回如下 JSON 对象格式，不要输出任何其他解释文字：
-{
-  "sheetDate": null,
-  "records": [
-    {
-      "date": null,
-      "dayOffset": 0,
-      "time": "09:00",
-      "type": "formula",
-      "amountMl": 120,
-      "durationMin": null,
-      "count": null,
-      "itemName": null,
-      "dosage": null,
-      "note": ""
-    }
-  ]
-}
-字段说明：
-- sheetDate: 纸面识别到的起始日期 "YYYY-MM-DD"，完全没写日期填 null
-- date: 该条记录对应的 "YYYY-MM-DD"，跨凌晨次日记录加 1 天；纸面没写日期填 null
-- dayOffset: 0 表示起始当天，1 表示跨过午夜进入次日凌晨
-- time: 24小时制 "HH:mm"（注意区分下午/晚上/凌晨；若角落打勾补剂无具体时间可填 null）
-- type: formula(配方奶) | breast_bottle(瓶喂母乳) | breast_direct(亲喂) | poop(大便) | pee(小便) | supplement(营养素/补剂) | water(喝水/温水)
-- amountMl: 配方奶/瓶喂母乳/喝水填毫升数字，其余为 null
-- durationMin: 仅亲喂填分钟数，其余为 null
-- count: 仅大小便填次数（未写默认 1），其余为 null
-- itemName: 仅 supplement 填名称（如 "维生素AD"、"维生素D3"、"DHA"、"益生菌"、"铁剂"、"乳糖酶"），其余为 null
-- dosage: 仅 supplement 填剂量（如 "1粒"、"1袋"、"4滴"、"1次"），其余为 null
-- note: 可选备注如“吐奶”“偏稀”`;
+【输出格式要求（极其重要）】
+严格仅输出一行紧凑JSON（不要换行缩进、不要解释文字、不要输出值为null或空的字段）：
+{"d":"2026-11-25","r":[{"t":"09:00","k":"formula","v":120},{"t":"09:00","k":"supplement","n":"乳糖酶"},{"t":"09:00","k":"pee"},{"t":"14:00","k":"water","v":30},{"t":"01:30","o":1,"k":"formula","v":130,"m":"吐奶"}]}
+字段：d=起始日期YYYY-MM-DD(无则省)；r=记录数组；t=24小时制HH:mm；o=仅次日填1；k=类型(formula|breast_bottle|breast_direct|poop|pee|supplement|water)；v=奶量ml/时长分/喝水ml/次数(1次可省)；n=补剂名；g=剂量(如1粒/1袋/4滴，常规可省)；m=简短备注(无则省)。`;
 }
 
 interface VercelLikeRequest extends IncomingMessage {
@@ -183,11 +156,15 @@ function cleanModelJsonText(rawContent: string): string {
     const lastBrace = cleaned.lastIndexOf('}');
     if (lastBrace >= firstBrace) {
       cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+    } else {
+      cleaned = cleaned.slice(firstBrace);
     }
   } else if (firstBracket !== -1) {
     const lastBracket = cleaned.lastIndexOf(']');
     if (lastBracket >= firstBracket) {
       cleaned = cleaned.slice(firstBracket, lastBracket + 1);
+    } else {
+      cleaned = cleaned.slice(firstBracket);
     }
   }
 
@@ -200,6 +177,81 @@ function cleanModelJsonText(rawContent: string): string {
   cleaned = cleaned.replace(/,\s*([}\]])/g, '$1').trim();
 
   return cleaned;
+}
+
+/**
+ * Resilient JSON parser: if the vision model hits its 1024-token output limit mid-array,
+ * salvages the top-level date plus every complete `{...}` record object already emitted
+ * instead of failing with HTTP 422.
+ */
+function parseModelJsonResilient(rawContent: string): unknown | null {
+  const cleaned = cleanModelJsonText(rawContent);
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // Fall through to truncated-array recovery
+  }
+
+  // Extract optional top-level date ("d" or "sheetDate")
+  const dateMatch = cleaned.match(/"(?:d|sheetDate|date)"\s*:\s*"([^"]+)"/);
+  const salvagedDate = dateMatch ? dateMatch[1] : null;
+
+  // Locate start of the records array ("r":[...], "records":[...], or leading [...])
+  const arrKeyMatch = cleaned.match(/"(?:r|records)"\s*:\s*\[/);
+  const scanStart = arrKeyMatch && typeof arrKeyMatch.index === 'number'
+    ? arrKeyMatch.index + arrKeyMatch[0].length
+    : cleaned.indexOf('[') + 1;
+
+  if (scanStart <= 0) return null;
+
+  const salvagedRecords: unknown[] = [];
+  let inString = false;
+  let escaped = false;
+  let depth = 0;
+  let objStart = -1;
+
+  for (let i = scanStart; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      if (depth === 0) objStart = i;
+      depth += 1;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && objStart !== -1) {
+          const slice = cleaned.slice(objStart, i + 1).replace(/,\s*([}\]])/g, '$1');
+          try {
+            const parsedObj = JSON.parse(slice);
+            if (parsedObj && typeof parsedObj === 'object') {
+              salvagedRecords.push(parsedObj);
+            }
+          } catch {
+            // skip malformed element
+          }
+          objStart = -1;
+        }
+      }
+    }
+  }
+
+  if (salvagedRecords.length === 0) return null;
+  return {
+    sheetDate: salvagedDate,
+    records: salvagedRecords,
+  };
 }
 
 function formatValidYmd(year: number, month: number, day: number, referenceYear: number): string | null {
@@ -320,27 +372,52 @@ function toPositiveNumber(raw: unknown, min: number, max: number): number | null
   return Math.min(max, Math.max(min, Math.round(num)));
 }
 
+function normalizeRecordType(raw: unknown): RecognizedRecordType | null {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().toLowerCase();
+  if (VALID_TYPES.has(key as RecognizedRecordType)) {
+    return key as RecognizedRecordType;
+  }
+  if (/^(配方奶?|奶粉|牛奶|milk|f)$/.test(key)) return 'formula';
+  if (/^(母乳瓶喂|瓶喂母乳|瓶喂|母乳|breast|bb)$/.test(key)) return 'breast_bottle';
+  if (/^(亲喂|母乳亲喂|bd)$/.test(key)) return 'breast_direct';
+  if (/^(大便|便便|拉屎|拉粑粑|粑粑|poop|p)$/.test(key)) return 'poop';
+  if (/^(小便|尿|尿尿|嘘嘘|pee|u)$/.test(key)) return 'pee';
+  if (/^(喝水|饮水|温水|白开水|喂水|水|water|w)$/.test(key)) return 'water';
+  if (/^(营养素|营养剂|补剂|维生素|ad|d3|dha|益生菌|铁剂|乳糖酶|supp|s)$/.test(key)) {
+    return 'supplement';
+  }
+  return null;
+}
+
 function parseExplicitDayOffset(rec: Record<string, unknown>): number | null {
   if (rec.isNextDay === true) return 1;
-  if (typeof rec.dayOffset === 'number' && Number.isInteger(rec.dayOffset)) {
-    return Math.min(2, Math.max(0, rec.dayOffset));
+  const rawOffset = rec.dayOffset ?? rec.o;
+  if (typeof rawOffset === 'number' && Number.isInteger(rawOffset)) {
+    return Math.min(2, Math.max(0, rawOffset));
   }
-  if (typeof rec.dayOffset === 'string' && /^\d+$/.test(rec.dayOffset.trim())) {
-    return Math.min(2, Math.max(0, parseInt(rec.dayOffset.trim(), 10)));
+  if (typeof rawOffset === 'string' && /^\d+$/.test(rawOffset.trim())) {
+    return Math.min(2, Math.max(0, parseInt(rawOffset.trim(), 10)));
   }
   return null;
 }
 
 function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPaperRecord[] {
-  const sheetDate =
+  const parsedObj =
     parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? normalizeDate((parsed as { sheetDate?: unknown; date?: unknown }).sheetDate ?? (parsed as { date?: unknown }).date, referenceDate)
+      ? (parsed as Record<string, unknown>)
       : null;
+
+  const sheetDate = parsedObj
+    ? normalizeDate(parsedObj.sheetDate ?? parsedObj.d ?? parsedObj.date, referenceDate)
+    : null;
 
   const arr = Array.isArray(parsed)
     ? parsed
-    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { records?: unknown }).records)
-    ? (parsed as { records: unknown[] }).records
+    : parsedObj && Array.isArray(parsedObj.records)
+    ? (parsedObj.records as unknown[])
+    : parsedObj && Array.isArray(parsedObj.r)
+    ? (parsedObj.r as unknown[])
     : null;
 
   if (!arr) return [];
@@ -361,22 +438,24 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
 
   const intermediate: IntermediateRecord[] = [];
 
-  for (const item of arr.slice(0, 50)) {
+  for (const item of arr.slice(0, 60)) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
-    const rawType = typeof rec.type === 'string' ? rec.type.trim() : '';
-    if (!VALID_TYPES.has(rawType as RecognizedRecordType)) continue;
-    const type = rawType as RecognizedRecordType;
+    const rawTypeVal = rec.type ?? rec.k;
+    const type = normalizeRecordType(rawTypeVal);
+    if (!type) continue;
 
-    const rawDate = normalizeDate(rec.date, referenceDate);
+    const rawDate = normalizeDate(rec.date ?? rec.d, referenceDate);
     const explicitOffset = parseExplicitDayOffset(rec);
-    const parsedTime = normalizeTimeNullable(rec.time);
+    const parsedTime = normalizeTimeNullable(rec.time ?? rec.t);
     const hasExplicitTime = parsedTime !== null;
     const time = parsedTime ?? '09:00';
-    const note = typeof rec.note === 'string' ? rec.note.trim().slice(0, 80) : '';
+    const rawNote = rec.note ?? rec.m;
+    const note = typeof rawNote === 'string' ? rawNote.trim().slice(0, 80) : '';
 
     if (type === 'formula' || type === 'breast_bottle') {
-      const amountMl = toPositiveNumber(rec.amountMl, 10, 450) ?? (type === 'formula' ? 120 : 100);
+      const amountMl =
+        toPositiveNumber(rec.amountMl ?? rec.v, 10, 450) ?? (type === 'formula' ? 120 : 100);
       intermediate.push({
         rawDate,
         explicitOffset,
@@ -391,7 +470,7 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
         note,
       });
     } else if (type === 'breast_direct') {
-      const durationMin = toPositiveNumber(rec.durationMin, 1, 90) ?? 15;
+      const durationMin = toPositiveNumber(rec.durationMin ?? rec.v, 1, 90) ?? 15;
       intermediate.push({
         rawDate,
         explicitOffset,
@@ -406,7 +485,7 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
         note,
       });
     } else if (type === 'water') {
-      const amountMl = toPositiveNumber(rec.amountMl, 5, 300) ?? 20;
+      const amountMl = toPositiveNumber(rec.amountMl ?? rec.v, 5, 300) ?? 20;
       intermediate.push({
         rawDate,
         explicitOffset,
@@ -421,9 +500,13 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
         note,
       });
     } else if (type === 'supplement') {
-      const itemName = normalizeSupplementName(rec.itemName, note);
+      const rawItemName = rec.itemName ?? rec.n ?? (typeof rawTypeVal === 'string' ? rawTypeVal : null);
+      const itemName = normalizeSupplementName(rawItemName, note);
+      const rawDosageField = rec.dosage ?? rec.g;
       const rawDosage =
-        typeof rec.dosage === 'string' && rec.dosage.trim() ? rec.dosage.trim().slice(0, 20) : null;
+        typeof rawDosageField === 'string' && rawDosageField.trim()
+          ? rawDosageField.trim().slice(0, 20)
+          : null;
       const defaultDosage =
         itemName === '益生菌'
           ? '1袋'
@@ -444,7 +527,7 @@ function normalizeRecords(parsed: unknown, referenceDate: string): RecognizedPap
         note,
       });
     } else {
-      const count = toPositiveNumber(rec.count, 1, 20) ?? 1;
+      const count = toPositiveNumber(rec.count ?? rec.v, 1, 20) ?? 1;
       intermediate.push({
         rawDate,
         explicitOffset,
@@ -597,6 +680,8 @@ export default async function handler(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 45_000);
 
+  const modelName = process.env.ZHIPU_VISION_MODEL?.trim() || ZHIPU_MODEL;
+
   try {
     const upstream = await fetch(ZHIPU_ENDPOINT, {
       method: 'POST',
@@ -605,8 +690,9 @@ export default async function handler(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: ZHIPU_MODEL,
+        model: modelName,
         temperature: 0.1,
+        max_tokens: 1024,
         messages: [
           {
             role: 'user',
@@ -630,7 +716,21 @@ export default async function handler(
 
     const upstreamText = await upstream.text();
     if (!upstream.ok) {
-      let friendlyMsg = `识图服务暂时返回异常（HTTP ${upstream.status}），请稍后重试。`;
+      let upstreamDetail = '';
+      try {
+        const errJson = JSON.parse(upstreamText) as {
+          error?: { message?: string; code?: string | number };
+        };
+        const msg = errJson?.error?.message?.trim();
+        const code = errJson?.error?.code;
+        if (msg) {
+          upstreamDetail = code ? `（${code}: ${msg.slice(0, 80)}）` : `（${msg.slice(0, 80)}）`;
+        }
+      } catch {
+        // ignore non-JSON upstream error
+      }
+
+      let friendlyMsg = `识图服务暂时返回异常（HTTP ${upstream.status}）${upstreamDetail}，请稍后重试。`;
       if (upstream.status === 401 || upstream.status === 403) {
         friendlyMsg = '识图服务鉴权失败，请检查 Vercel 环境变量 ZHIPU_API_KEY 是否正确有效。';
       } else if (upstream.status === 429) {
@@ -663,11 +763,8 @@ export default async function handler(
       return;
     }
 
-    const cleanedJson = cleanModelJsonText(textContent);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(cleanedJson);
-    } catch {
+    const parsed = parseModelJsonResilient(textContent);
+    if (!parsed) {
       sendJson(res, 422, {
         error: '识别结果格式解析失败，请调整光线和拍摄角度后重试。',
       });

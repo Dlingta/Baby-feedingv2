@@ -68,6 +68,9 @@ export async function extractExifTimeFromFile(file: File): Promise<string | null
   }
 }
 
+const MAX_RECOGNIZE_DATA_URL_CHARS = 3_200_000; // ~2.4 MB binary, safely below Vercel 4.5 MB body & Zhipu 5 MB limits
+const MAX_STORAGE_PREVIEW_CHARS = 320_000; // ~240 KB binary, crisp for zooming while lightweight for sharded sync
+
 function renderToJpeg(img: HTMLImageElement, maxDim: number, quality: number): string {
   const natW = img.naturalWidth || img.width || 1;
   const natH = img.naturalHeight || img.height || 1;
@@ -82,16 +85,33 @@ function renderToJpeg(img: HTMLImageElement, maxDim: number, quality: number): s
   if (!ctx) {
     throw new Error('浏览器画布初始化失败');
   }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(img, 0, 0, w, h);
   return canvas.toDataURL('image/jpeg', quality);
 }
 
+function renderAdaptiveJpeg(
+  img: HTMLImageElement,
+  tiers: ReadonlyArray<[number, number]>,
+  maxChars: number
+): string {
+  let last = '';
+  for (const [maxDim, quality] of tiers) {
+    last = renderToJpeg(img, maxDim, quality);
+    if (last.length <= maxChars) {
+      return last;
+    }
+  }
+  return last;
+}
+
 /**
- * Compresses a photographed feeding log via Canvas:
- * - recognizeDataUrl: longest side <= 1280px, JPEG quality 0.8 (for /api/recognize)
- * - previewDataUrl: compact 640px JPEG for thumbnail preview and localStorage persistence
+ * Prepares a photographed feeding log via Canvas:
+ * - recognizeDataUrl: high-res up to 2048px (quality 0.92) for crisp handwritten OCR via /api/recognize
+ * - previewDataUrl: clear 1280px JPEG (<= ~240 KB) for saved feeding-log reference & sharded cloud sync
  */
 export async function processFeedingPhotoFile(file: File): Promise<ProcessedFeedingPhoto> {
   const exifTime = await extractExifTimeFromFile(file);
@@ -105,8 +125,27 @@ export async function processFeedingPhotoFile(file: File): Promise<ProcessedFeed
       el.src = objectUrl;
     });
 
-    const recognizeDataUrl = renderToJpeg(img, 1280, 0.82);
-    const previewDataUrl = renderToJpeg(img, 640, 0.72);
+    const recognizeDataUrl = renderAdaptiveJpeg(
+      img,
+      [
+        [2048, 0.92],
+        [1800, 0.88],
+        [1600, 0.85],
+        [1400, 0.82],
+      ],
+      MAX_RECOGNIZE_DATA_URL_CHARS
+    );
+
+    const previewDataUrl = renderAdaptiveJpeg(
+      img,
+      [
+        [1280, 0.82],
+        [1080, 0.76],
+        [960, 0.72],
+      ],
+      MAX_STORAGE_PREVIEW_CHARS
+    );
+
     return {
       previewDataUrl,
       recognizeDataUrl,

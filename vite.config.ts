@@ -224,14 +224,40 @@ export default defineConfig(({mode, command}) => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: process.env.DISABLE_HMR !== 'true',
           type: 'module',
         },
       }),
       // Local dev middleware for Vercel Serverless Functions (/api/recognize, /api/polish)
+      // and automatic cleanup of any stale /dev-sw.js registered in earlier preview sessions.
       {
         name: 'local-vercel-api',
         configureServer(server) {
+          if (process.env.DISABLE_HMR === 'true') {
+            server.middlewares.use((req, res, next) => {
+              const reqPath = (req.url || '').split('?')[0];
+              if (reqPath === '/dev-sw.js' || reqPath === '/sw.js') {
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+                res.setHeader('Cache-Control', 'no-store');
+                res.end(
+                  `self.addEventListener('install', () => self.skipWaiting());\n` +
+                    `self.addEventListener('activate', (event) => {\n` +
+                    `  event.waitUntil(\n` +
+                    `    caches.keys()\n` +
+                    `      .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))\n` +
+                    `      .then(() => self.registration.unregister())\n` +
+                    `      .then(() => self.clients.matchAll({ type: 'window' }))\n` +
+                    `      .then((clients) => clients.forEach((c) => c.navigate(c.url)))\n` +
+                    `  );\n` +
+                    `});\n`,
+                );
+                return;
+              }
+              next();
+            });
+          }
+
           const mountLocalApi = (route: string, modulePath: string) => {
             server.middlewares.use(route, async (req, res, next) => {
               try {

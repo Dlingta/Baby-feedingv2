@@ -53,6 +53,8 @@ export const compressImageDataUrl = (
           return;
         }
 
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, targetW, targetH);
         ctx.drawImage(img, 0, 0, targetW, targetH);
@@ -70,19 +72,20 @@ export const compressImageDataUrl = (
 
 export const compressImageFile = async (
   file: File,
-  maxEdge = 900,
-  quality = 0.72
+  maxEdge = 1080,
+  quality = 0.78
 ): Promise<string> => {
   const raw = await readFileAsDataUrl(file);
-  return compressImageDataUrl(raw, maxEdge, quality, 60_000);
+  return compressImageDataUrl(raw, maxEdge, quality, 120_000);
 };
 
-const runPhotoPass = async (
-  state: PlanetAppState,
-  maxEdge: number,
-  quality: number,
-  minCompressChars: number
-): Promise<{ state: PlanetAppState; changed: boolean }> => {
+/**
+ * 按单张图片体积做温和瘦身（由于云端同步已改为每张图片独立分片上传，
+ * 不再因历史照片数量增多而把纸质喂养记录压糊到 440px，确保字迹始终清晰可辨）。
+ */
+export const compressPlanetStatePhotos = async (
+  state: PlanetAppState
+): Promise<{ state: PlanetAppState; compressed: boolean }> => {
   let changed = false;
 
   const nextDiaries = await Promise.all(
@@ -90,7 +93,7 @@ const runPhotoPass = async (
       if (!Array.isArray(entry.photos) || entry.photos.length === 0) return entry;
       const nextPhotos = await Promise.all(
         entry.photos.map(async (src) => {
-          const out = await compressImageDataUrl(src, maxEdge, quality, minCompressChars);
+          const out = await compressImageDataUrl(src, 1080, 0.78, 180_000);
           if (out !== src) changed = true;
           return out;
         })
@@ -104,7 +107,7 @@ const runPhotoPass = async (
       if (!Array.isArray(item.casePhotos) || item.casePhotos.length === 0) return item;
       const nextPhotos = await Promise.all(
         item.casePhotos.map(async (src) => {
-          const out = await compressImageDataUrl(src, maxEdge, quality, minCompressChars);
+          const out = await compressImageDataUrl(src, 1080, 0.78, 180_000);
           if (out !== src) changed = true;
           return out;
         })
@@ -113,12 +116,13 @@ const runPhotoPass = async (
     })
   );
 
+  // 纸质喂养记录包含密集手写数字，保留最高 1280px 清晰度，仅压缩超过 ~250KB 的超大原图
   const nextFeedings = await Promise.all(
     (state.feedings || []).map(async (item) => {
       if (typeof item.photoUrl !== 'string' || !item.photoUrl.startsWith('data:image/')) {
         return item;
       }
-      const out = await compressImageDataUrl(item.photoUrl, maxEdge, quality, minCompressChars);
+      const out = await compressImageDataUrl(item.photoUrl, 1280, 0.82, 330_000);
       if (out !== item.photoUrl) {
         changed = true;
         return { ...item, photoUrl: out };
@@ -128,7 +132,7 @@ const runPhotoPass = async (
   );
 
   if (!changed) {
-    return { state, changed: false };
+    return { state, compressed: false };
   }
 
   return {
@@ -138,41 +142,6 @@ const runPhotoPass = async (
       illnesses: nextIllnesses,
       feedings: nextFeedings,
     },
-    changed: true,
+    compressed: true,
   };
-};
-
-/**
- * 自动瘦身状态中的 base64 图片，确保整包 JSON 体积轻量，
- * 避免 Supabase 免费版单次 jsonb upsert 超过 3 秒 statement_timeout，同时避免 Safari localStorage 超限。
- */
-export const compressPlanetStatePhotos = async (
-  state: PlanetAppState,
-  targetMaxJsonChars = 650_000
-): Promise<{ state: PlanetAppState; compressed: boolean }> => {
-  const initialSize = JSON.stringify(state).length;
-  if (initialSize <= 220_000) {
-    return { state, compressed: false };
-  }
-
-  let working = state;
-  let anyChanged = false;
-
-  const pass1 = await runPhotoPass(working, 880, 0.7, 55_000);
-  working = pass1.state;
-  anyChanged = anyChanged || pass1.changed;
-
-  if (JSON.stringify(working).length > targetMaxJsonChars) {
-    const pass2 = await runPhotoPass(working, 600, 0.56, 32_000);
-    working = pass2.state;
-    anyChanged = anyChanged || pass2.changed;
-  }
-
-  if (JSON.stringify(working).length > 1_200_000) {
-    const pass3 = await runPhotoPass(working, 440, 0.46, 18_000);
-    working = pass3.state;
-    anyChanged = anyChanged || pass3.changed;
-  }
-
-  return { state: working, compressed: anyChanged };
 };

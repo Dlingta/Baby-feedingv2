@@ -69,6 +69,8 @@ interface PaperLogScanSheetProps {
   detectedDate?: string | null;
   recorder: string;
   photoDataUrl: string | null;
+  /** High-resolution photo used exclusively for sharp in-sheet preview & zoom */
+  reviewPhotoDataUrl?: string | null;
   initialDrafts: PaperLogDraft[];
   errorMessage: string | null;
   onClose: () => void;
@@ -85,6 +87,7 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
   detectedDate = null,
   recorder,
   photoDataUrl,
+  reviewPhotoDataUrl = null,
   initialDrafts,
   errorMessage,
   onClose,
@@ -93,6 +96,7 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
   onSwitchToReview,
   onConfirmImport,
 }) => {
+  const displayPhotoUrl = reviewPhotoDataUrl || photoDataUrl;
   const [drafts, setDrafts] = useState<PaperLogDraft[]>(initialDrafts);
   const [importDate, setImportDate] = useState<string>(detectedDate || selectedDate);
   const [activeCategory, setActiveCategory] = useState<PaperLogCategory>('feeding');
@@ -498,10 +502,10 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
         {/* 状态一：温馨识别加载中 */}
         {status === 'recognizing' && (
           <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 pb-[max(env(safe-area-inset-bottom,24px),28px)] pt-6 text-center">
-            {photoDataUrl && (
+            {displayPhotoUrl && (
               <div className="relative w-full max-w-[240px] overflow-hidden rounded-[20px] border-2 border-[#e5d2ab] bg-[#f4ead4] shadow-md">
                 <img
-                  src={photoDataUrl}
+                  src={displayPhotoUrl}
                   alt="正在识别的纸质喂养记录"
                   className="max-h-48 w-full object-cover opacity-90"
                 />
@@ -515,7 +519,7 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
 
             <div className="space-y-1.5">
               <div className="inline-flex items-center gap-1.5 text-[16px] font-bold text-[#182848]">
-                {!photoDataUrl && <Loader2 className="h-4.5 w-4.5 animate-spin text-[#d97706]" />}
+                {!displayPhotoUrl && <Loader2 className="h-4.5 w-4.5 animate-spin text-[#d97706]" />}
                 <span>正在努力辨认纸质记录中…</span>
               </div>
               <p className="text-[12.5px] leading-relaxed text-[#726352]">
@@ -528,10 +532,10 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
         {/* 状态二：识别失败 / 友好兜底重试 */}
         {status === 'error' && (
           <div className="flex-1 space-y-4 overflow-y-auto px-4 pb-[max(env(safe-area-inset-bottom,18px),22px)] pt-4">
-            {photoDataUrl && (
+            {displayPhotoUrl && (
               <div className="relative overflow-hidden rounded-[18px] border border-[#dfd0b1] bg-[#f4ead4]">
                 <img
-                  src={photoDataUrl}
+                  src={displayPhotoUrl}
                   alt="已拍摄的纸质喂养记录"
                   className="max-h-44 w-full object-contain"
                 />
@@ -683,7 +687,7 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
               </div>
 
               {/* 原图缩略对照条 + 重拍入口 */}
-              {photoDataUrl && (
+              {displayPhotoUrl && (
                 <div className="flex items-center justify-between gap-2 rounded-[16px] border border-[#e3d2b1] bg-[#fffaf0] px-3 py-2">
                   <button
                     type="button"
@@ -691,7 +695,7 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
                     className="flex min-w-0 flex-1 items-center gap-2.5 text-left active:scale-[0.99]"
                   >
                     <img
-                      src={photoDataUrl}
+                      src={displayPhotoUrl}
                       alt="纸质本原图缩略图"
                       className="h-9 w-9 shrink-0 rounded-lg border border-[#dcc9a4] object-cover"
                     />
@@ -1113,7 +1117,7 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
       </div>
 
       {/* 全屏放大查看原图 */}
-      {zoomPhoto && photoDataUrl && (
+      {zoomPhoto && displayPhotoUrl && (
         <div
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/88 p-4 backdrop-blur-xs"
           onClick={(e) => {
@@ -1133,7 +1137,7 @@ export const PaperLogScanSheet: React.FC<PaperLogScanSheetProps> = ({
             <X className="h-5 w-5" />
           </button>
           <img
-            src={photoDataUrl}
+            src={displayPhotoUrl}
             alt="纸质喂养本原图"
             onClick={(e) => e.stopPropagation()}
             className="max-h-[82vh] max-w-full rounded-2xl border border-white/15 object-contain shadow-2xl"

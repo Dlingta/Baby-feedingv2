@@ -142,6 +142,7 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
   const [isPaperScanOpen, setIsPaperScanOpen] = useState(false);
   const [paperScanStatus, setPaperScanStatus] = useState<PaperScanSheetStatus>('recognizing');
   const [paperScanPhotoUrl, setPaperScanPhotoUrl] = useState<string | null>(null);
+  const [paperScanReviewPhotoUrl, setPaperScanReviewPhotoUrl] = useState<string | null>(null);
   const [paperScanDrafts, setPaperScanDrafts] = useState<PaperLogDraft[]>([]);
   const [paperScanDetectedDate, setPaperScanDetectedDate] = useState<string | null>(null);
   const [paperScanError, setPaperScanError] = useState<string | null>(null);
@@ -317,12 +318,14 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
     setPaperScanDrafts([]);
     setPaperScanDetectedDate(null);
     setPaperScanPhotoUrl(null);
+    setPaperScanReviewPhotoUrl(null);
 
     try {
       const processed = await processFeedingPhotoFile(file);
       if (requestId !== aiScanRequestIdRef.current) return;
 
       setPaperScanPhotoUrl(processed.previewDataUrl);
+      setPaperScanReviewPhotoUrl(processed.recognizeDataUrl);
 
       const result = await recognizeFeedingPhotoViaApi(
         processed.recognizeDataUrl,
@@ -352,6 +355,7 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
     }
     setIsPaperScanOpen(false);
     setPaperScanPhotoUrl(null);
+    setPaperScanReviewPhotoUrl(null);
     setPaperScanDrafts([]);
     setPaperScanDetectedDate(null);
     setPaperScanError(null);
@@ -1950,6 +1954,7 @@ export const FeedingScreen: React.FC<FeedingScreenProps> = ({
         detectedDate={paperScanDetectedDate}
         recorder={formRecorder || currentRecorder || state.profile.recorders[0] || '妈妈'}
         photoDataUrl={paperScanPhotoUrl}
+        reviewPhotoDataUrl={paperScanReviewPhotoUrl}
         initialDrafts={paperScanDrafts}
         errorMessage={paperScanError}
         onClose={handleClosePaperScan}
