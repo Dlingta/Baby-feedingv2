@@ -1,7 +1,7 @@
 {
   "functions": {
     "api/recognize.ts": {
-      "maxDuration": 30
+      "maxDuration": 45
     },
     "api/polish.ts": {
       "maxDuration": 30

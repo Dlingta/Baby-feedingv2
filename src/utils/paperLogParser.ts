@@ -76,19 +76,43 @@ function timeStrToMinutes(hhmm: string): number {
 
 /**
  * 自动推断纸质记录单的跨凌晨次日归属：
- * 当记录从早上/白天延续至深夜后，下一条跳回凌晨（00:00~10:59）且时间骤降 >= 3.5 小时，
- * 自动标记该条及后续凌晨记录为次日（dayOffset = 1）。
+ * 按「喂养 / 大便 / 小便」各自独立的时间轴分别推进，避免喂养表的次日凌晨把白天的大便/小便误推到次日；
+ * 营养素与喝水默认归属起始当天。
  */
 export function applyCrossMidnightRollover(
   drafts: PaperLogDraft[],
   baseDate?: string | null
 ): PaperLogDraft[] {
-  let currentOffset = 0;
-  let prevMins: number | null = null;
-  let maxMinsInCurrentDay = -1;
+  type StreamKey = 'feeding' | 'poop' | 'pee' | 'supplement';
+  const trackers: Record<StreamKey, { offset: number; prevMins: number | null; maxMins: number }> = {
+    feeding: { offset: 0, prevMins: null, maxMins: -1 },
+    poop: { offset: 0, prevMins: null, maxMins: -1 },
+    pee: { offset: 0, prevMins: null, maxMins: -1 },
+    supplement: { offset: 0, prevMins: null, maxMins: -1 },
+  };
 
   return drafts.map((draft) => {
+    const stream: StreamKey =
+      draft.type === 'poop'
+        ? 'poop'
+        : draft.type === 'pee'
+        ? 'pee'
+        : draft.type === 'supplement' || draft.type === 'water'
+        ? 'supplement'
+        : 'feeding';
+
     const mins = timeStrToMinutes(draft.time);
+
+    if (stream === 'supplement') {
+      const safeOffset = draft.dayOffset === 1 && mins < 6 * 60 ? 1 : 0;
+      const resolvedDate =
+        baseDate && /^\d{4}-\d{2}-\d{2}$/.test(baseDate)
+          ? shiftYmdDate(baseDate, safeOffset)
+          : draft.date;
+      return { ...draft, dayOffset: safeOffset, date: resolvedDate };
+    }
+
+    const st = trackers[stream];
     let advanced = false;
 
     if (
@@ -98,9 +122,9 @@ export function applyCrossMidnightRollover(
       /^\d{4}-\d{2}-\d{2}$/.test(draft.date)
     ) {
       const delta = diffYmdDays(baseDate, draft.date);
-      if (delta > currentOffset && delta <= 2) {
-        currentOffset = delta;
-        maxMinsInCurrentDay = mins;
+      if (delta > st.offset && delta <= 2) {
+        st.offset = delta;
+        st.maxMins = mins;
         advanced = true;
       }
     }
@@ -108,37 +132,38 @@ export function applyCrossMidnightRollover(
     if (
       !advanced &&
       typeof draft.dayOffset === 'number' &&
-      draft.dayOffset > currentOffset &&
-      draft.dayOffset <= 2
+      draft.dayOffset > st.offset &&
+      draft.dayOffset <= 2 &&
+      (mins < 7 * 60 || st.maxMins >= 15 * 60)
     ) {
-      currentOffset = draft.dayOffset;
-      maxMinsInCurrentDay = mins;
+      st.offset = draft.dayOffset;
+      st.maxMins = mins;
       advanced = true;
     }
 
     if (
       !advanced &&
-      prevMins !== null &&
-      currentOffset < 2 &&
-      (maxMinsInCurrentDay >= 15 * 60 || prevMins >= 17 * 60) &&
-      prevMins - mins >= 210 &&
+      st.prevMins !== null &&
+      st.offset < 2 &&
+      (st.maxMins >= 15 * 60 || st.prevMins >= 17 * 60) &&
+      st.prevMins - mins >= 210 &&
       mins < 11 * 60
     ) {
-      currentOffset += 1;
-      maxMinsInCurrentDay = mins;
+      st.offset += 1;
+      st.maxMins = mins;
     }
 
-    prevMins = mins;
-    maxMinsInCurrentDay = Math.max(maxMinsInCurrentDay, mins);
+    st.prevMins = mins;
+    st.maxMins = Math.max(st.maxMins, mins);
 
     const resolvedDate =
       baseDate && /^\d{4}-\d{2}-\d{2}$/.test(baseDate)
-        ? shiftYmdDate(baseDate, currentOffset)
+        ? shiftYmdDate(baseDate, st.offset)
         : draft.date;
 
     return {
       ...draft,
-      dayOffset: currentOffset,
+      dayOffset: st.offset,
       date: resolvedDate,
     };
   });
@@ -162,9 +187,9 @@ export const PAPER_LOG_TYPE_LIST: PaperLogTypeMeta[] = [
     label: '配方奶',
     unit: 'ml',
     defaultValue: 120,
-    min: 10,
+    min: 5,
     max: 450,
-    step: 10,
+    step: 5,
     badgeClass: 'bg-[#fef3c7] text-[#92400e] border-[#f5d07a]',
     activeChipClass: 'bg-gradient-to-b from-[#fde074] to-[#f4bd36] text-[#182848] border-[#e8a81c]',
   },
@@ -173,9 +198,9 @@ export const PAPER_LOG_TYPE_LIST: PaperLogTypeMeta[] = [
     label: '瓶喂母乳',
     unit: 'ml',
     defaultValue: 100,
-    min: 10,
+    min: 5,
     max: 450,
-    step: 10,
+    step: 5,
     badgeClass: 'bg-[#e0f2fe] text-[#075985] border-[#93c5fd]',
     activeChipClass: 'bg-[#38bdf8] text-white border-[#0284c7]',
   },

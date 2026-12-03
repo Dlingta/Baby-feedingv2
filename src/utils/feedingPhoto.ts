@@ -182,7 +182,7 @@ export async function recognizeFeedingPhotoViaApi(
   referenceDate?: string
 ): Promise<RecognizeFeedingPhotoResult> {
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 50_000);
+  const timeoutId = window.setTimeout(() => controller.abort(), 55_000);
 
   try {
     const resp = await fetch('/api/recognize', {
@@ -243,9 +243,9 @@ export async function recognizeFeedingPhotoViaApi(
       let dosage: string | undefined;
 
       if (type === 'formula') {
-        value = toSafeNum(item.amountMl, 120, 10, 450);
+        value = toSafeNum(item.amountMl, 120, 5, 450);
       } else if (type === 'breast_bottle') {
-        value = toSafeNum(item.amountMl, 100, 10, 450);
+        value = toSafeNum(item.amountMl, 100, 5, 450);
       } else if (type === 'breast_direct') {
         value = toSafeNum(item.durationMin, 15, 1, 90);
       } else if (type === 'water') {
